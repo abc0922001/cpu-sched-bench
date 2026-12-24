@@ -523,3 +523,150 @@ dialog::backdrop {
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
+
+/* Phase 2 元件：小按鈕、工具列、提示詞預覽、沙盒編輯器與狀態回饋 */
+.btn-sm {
+  min-block-size: 28px;
+  padding: 2px var(--sp-4);
+  font-size: 0.78rem;
+}
+
+.phase2-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-5);
+}
+
+.phase2-toolbar .field {
+  min-inline-size: 190px;
+  flex: 1 1 200px;
+}
+
+.radio-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.radio-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-block-size: 32px;
+  padding: var(--sp-2) var(--sp-5);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--hairline-ui);
+  border-radius: var(--radius-sm);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.radio-chip:has(input:checked) {
+  background-color: var(--accent-fill);
+  color: var(--accent-ink);
+  border-color: var(--accent-control);
+  font-weight: 600;
+}
+
+.code-editor,
+.prompt-preview {
+  inline-size: 100%;
+  min-block-size: 260px;
+  padding: var(--sp-5);
+  background-color: var(--bg-inset);
+  color: var(--text-primary);
+  border: 1px solid var(--hairline-ui);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.prompt-preview {
+  max-block-size: 46dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: none;
+  margin: 0;
+}
+
+.status-box {
+  padding: var(--sp-4) var(--sp-5);
+  background-color: var(--bg-inset);
+  border: 1px solid var(--hairline-ui);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.status-box.is-error {
+  border-inline-start: 4px solid var(--state-jank);
+  color: var(--state-jank);
+}
+
+.status-box.is-ok {
+  border-inline-start: 4px solid var(--state-ok);
+}
+
+.csp-block {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: var(--sp-3) var(--sp-4);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--hairline-deco);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+
+.file-input-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.meta-note {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.dialog-wide {
+  inline-size: min(920px, calc(100vw - 24px));
+}
+
+.lock-pill {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: 0.82rem;
+}
+
+.arena-section-grid {
+  display: grid;
+  gap: var(--sp-6);
+}
+
+.ab-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-4);
+}

@@ -194,6 +194,9 @@ export interface WorkloadPlan {
   durationMs: number;
   description: string;
   tasks: ScheduledTaskTemplate[];
+  tEnvC?: number;
+  suiteType?: SuiteType;
+  perturbation?: WorkloadPerturbation;
 }
 
 export interface SimConfig {
@@ -331,6 +334,41 @@ export interface BenchmarkRunSummary {
   score: ScoreBreakdown;
 }
 
-export const SIM_VERSION = '0.1.0-phase1';
+export type SuiteType = 'dev' | 'official_hidden';
+
+export interface WorkloadPerturbation {
+  readonly arrivalJitterPct: number; // 例如 0.10 代表 ±10%
+  readonly workJitterPct: number; // 例如 0.08 代表 ±8%
+  readonly bgLaneDelta: number; // -1, 0, +1
+  readonly tEnvC: number; // 23..27°C
+}
+
+export interface LeaderboardEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly socId: string;
+  readonly socName: string;
+  readonly schedulerId: string;
+  readonly schedulerName: string;
+  readonly suiteType: SuiteType;
+  readonly seedSet: string;
+  readonly observationMode: ObservationMode;
+  readonly coolingStrength: number;
+  readonly simVersion: string;
+  readonly promptVersion: string;
+  readonly codeHash: string;
+  readonly avgFluency: number;
+  readonly avgThermal: number;
+  readonly avgEfficiency: number;
+  readonly avgSpeed: number;
+  readonly dampingMultiplier: number;
+  readonly totalScore: number;
+  readonly deltaVsBaseline: number | null;
+  readonly isOfficialEligible: boolean;
+  readonly timestamp: string;
+}
+
+export const SIM_VERSION = '0.2.0-phase2';
+export const PROMPT_VERSION = '1.0.0';
 export const VSYNC_PERIOD_MS = 1000 / 120; // 8.333333333333334 ms
 export const VSYNC_EPSILON_MS = 1e-6;

@@ -19,12 +19,21 @@ import {
   type OppStep,
   type RawSimMetrics,
   type ScheduledTaskTemplate,
+  type SchedulerDecision,
+  type SchedulerObservation,
   type SchedulerPlugin,
   type SimConfig,
   type SimTickTelemetry,
   type SoCProfile,
   type WorkloadPlan,
 } from './types';
+
+export interface PreparedSimStep {
+  obs: SchedulerObservation;
+  tickStart: number;
+  tickEnd: number;
+  dtMs: number;
+}
 
 interface CoreRuntime {
   coreId: number;
@@ -217,9 +226,9 @@ export class SimulationEngine {
     }
   }
 
-  step(): SimTickTelemetry {
+  prepareStep(): PreparedSimStep | null {
     if (this.finished) {
-      return this.buildTelemetrySnapshot(0, 0, 0, [], []);
+      return null;
     }
 
     const tickStart = this.timeMs;
@@ -274,8 +283,28 @@ export class SimulationEngine {
       internalTasks: liveTasksList,
     });
 
-    // 4. 取得調度決策並執行確定性衝突／漏填處理
-    const decision = this.scheduler.decide(obs);
+    return { obs, tickStart, tickEnd, dtMs };
+  }
+
+  step(): SimTickTelemetry {
+    const prep = this.prepareStep();
+    if (!prep) {
+      return this.buildTelemetrySnapshot(0, 0, 0, [], []);
+    }
+    const decision = this.scheduler.decide(prep.obs);
+    return this.commitStep(decision, prep.tickStart, prep.tickEnd, prep.dtMs);
+  }
+
+  commitStep(
+    decision: SchedulerDecision,
+    tickStart: number,
+    tickEnd: number,
+    dtMs: number,
+    extraViolations = 0,
+  ): SimTickTelemetry {
+    if (extraViolations > 0) {
+      this.decisionViolations += extraViolations;
+    }
 
     // 4a. 叢集頻率切換（漏填維持現行頻率，並受硬體 thermalCapRatio 鉗制）
     for (const cl of this.clusters) {

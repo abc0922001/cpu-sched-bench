@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
-import { getSchedulerById } from '../schedulers/index';
-import { scoreSimulation } from '../scoring/formula';
+import { ALL_SCHEDULERS, getSchedulerById } from '../schedulers/index';
+import { buildCrossSoCComparison, type CrossSoCScoreComparison } from '../scoring/comparator';
+import { computeCrossScenarioAggregate, scoreSimulation } from '../scoring/formula';
 import { SimulationEngine } from '../sim/engine';
 import {
   SIM_VERSION,
@@ -9,11 +10,12 @@ import {
   type RawSimMetrics,
   type ScoreBreakdown,
   type SimTickTelemetry,
+  type SuiteType,
   type WorkloadTier,
 } from '../sim/types';
-import { getSoCById } from '../socs/registry';
+import { ALL_SOCS, getSoCById } from '../socs/registry';
 import { generateWorkload } from '../workloads/generator';
-import { WORKLOAD_TIERS } from '../workloads/suites';
+import { getSeedPoolForSuite, WORKLOAD_TIERS } from '../workloads/suites';
 
 export interface SimStartMessage {
   type: 'START';
@@ -21,6 +23,7 @@ export interface SimStartMessage {
   schedulerId: string;
   workloadTier: WorkloadTier;
   seed: string;
+  suiteType?: SuiteType;
   observationMode: ObservationMode;
   coolingStrength: number;
   speed: number;
@@ -39,9 +42,43 @@ export type WorkerInboundMessage =
       socId: string;
       schedulerId: string;
       seed: string;
+      suiteType?: SuiteType;
+      observationMode: ObservationMode;
+      coolingStrength: number;
+    }
+  | {
+      type: 'RUN_AB_SUITE';
+      socId: string;
+      schedulerAId: string;
+      schedulerBId: string;
+      seed: string;
+      suiteType?: SuiteType;
+      observationMode: ObservationMode;
+      coolingStrength: number;
+    }
+  | {
+      type: 'RUN_PARETO_MATRIX';
+      socId: string;
+      seed: string;
+      suiteType?: SuiteType;
+      observationMode: ObservationMode;
+      coolingStrength: number;
+    }
+  | {
+      type: 'RUN_CROSS_SOC_COMPARATOR';
+      schedulerId: string;
+      seed: string;
+      suiteType?: SuiteType;
       observationMode: ObservationMode;
       coolingStrength: number;
     };
+
+export interface ParetoSchedulerRow {
+  schedulerId: string;
+  schedulerName: string;
+  shortLabel: string;
+  summaries: BenchmarkRunSummary[];
+}
 
 export type WorkerOutboundMessage =
   | {
@@ -63,11 +100,96 @@ export type WorkerOutboundMessage =
       summaries: BenchmarkRunSummary[];
     }
   | {
+      type: 'AB_SUITE_RESULT';
+      socId: string;
+      summariesA: BenchmarkRunSummary[];
+      summariesB: BenchmarkRunSummary[];
+    }
+  | {
+      type: 'PARETO_MATRIX_RESULT';
+      socId: string;
+      rows: ParetoSchedulerRow[];
+      crossSocBalancedBaseline?: Record<string, number>;
+    }
+  | {
+      type: 'CROSS_SOC_COMPARATOR_RESULT';
+      schedulerId: string;
+      rows: CrossSoCScoreComparison[];
+    }
+  | {
       type: 'STATE';
       running: boolean;
       coolingStrength: number;
       isOfficialEligible: boolean;
     };
+
+function resolveOfficialSettings(
+  suiteType: SuiteType,
+  observationMode: ObservationMode,
+  coolingStrength: number,
+  seed: string,
+): { mode: ObservationMode; cooling: number; resolvedSeed: string } {
+  if (suiteType === 'official_hidden') {
+    const pool = getSeedPoolForSuite('official_hidden');
+    return {
+      mode: 'blind',
+      cooling: 50,
+      resolvedSeed: pool.includes(seed) ? seed : pool[0]!,
+    };
+  }
+  return { mode: observationMode, cooling: coolingStrength, resolvedSeed: seed };
+}
+
+function runFourTierSuite(
+  socId: string,
+  schedulerId: string,
+  suiteType: SuiteType,
+  seed: string,
+  observationMode: ObservationMode,
+  coolingStrength: number,
+): BenchmarkRunSummary[] {
+  const soc = getSoCById(socId);
+  const scheduler = getSchedulerById(schedulerId);
+  const { mode, cooling, resolvedSeed } = resolveOfficialSettings(
+    suiteType,
+    observationMode,
+    coolingStrength,
+    seed,
+  );
+  const summaries: BenchmarkRunSummary[] = [];
+
+  for (const tierMeta of WORKLOAD_TIERS) {
+    const workload = generateWorkload({
+      tier: tierMeta.id,
+      seed: resolvedSeed,
+      suiteType,
+    });
+    const benchEngine = new SimulationEngine({
+      soc,
+      scheduler,
+      workload,
+      observationMode: mode,
+      coolingStrength: cooling,
+      tEnvC: workload.tEnvC,
+    });
+    const metrics = benchEngine.runToCompletion();
+    const score = scoreSimulation(metrics, soc, tierMeta.id);
+    summaries.push({
+      socId: soc.id,
+      socName: soc.name,
+      schedulerId: scheduler.id,
+      schedulerName: scheduler.name,
+      workloadTier: tierMeta.id,
+      seed: resolvedSeed,
+      observationMode: mode,
+      coolingStrength: cooling,
+      simVersion: SIM_VERSION,
+      metrics,
+      score,
+    });
+  }
+  return summaries;
+}
 
 let engine: SimulationEngine | null = null;
 let timerId: number | null = null;
@@ -166,21 +288,36 @@ self.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
       clearLoop();
       const soc = getSoCById(msg.socId);
       const scheduler = getSchedulerById(msg.schedulerId);
+      const suiteType: SuiteType = msg.suiteType ?? 'dev';
+      const { mode, cooling, resolvedSeed } = resolveOfficialSettings(
+        suiteType,
+        msg.observationMode,
+        msg.coolingStrength,
+        msg.seed,
+      );
       const workload = generateWorkload({
         tier: msg.workloadTier,
-        seed: msg.seed,
+        seed: resolvedSeed,
+        suiteType,
         durationMs: msg.durationMs,
       });
-      activeConfig = msg;
+      activeConfig = {
+        ...msg,
+        suiteType,
+        seed: resolvedSeed,
+        observationMode: mode,
+        coolingStrength: cooling,
+      };
       speed = Math.max(0.25, msg.speed);
       engine = new SimulationEngine({
         soc,
         scheduler,
         workload,
-        observationMode: msg.observationMode,
-        coolingStrength: msg.coolingStrength,
+        observationMode: mode,
+        coolingStrength: cooling,
+        tEnvC: workload.tEnvC,
       });
-      // 先跑 1 tick 讓畫面立即呈現有效狀態
+      // 先跑 1 batch 讓畫面立即呈現有效狀態
       runTickBatch();
       startLoop();
       break;
@@ -217,42 +354,111 @@ self.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
       break;
     }
     case 'RUN_BENCHMARK_SUITE': {
-      const soc = getSoCById(msg.socId);
-      const scheduler = getSchedulerById(msg.schedulerId);
-      const summaries: BenchmarkRunSummary[] = [];
-
-      for (const tierMeta of WORKLOAD_TIERS) {
-        const workload = generateWorkload({
-          tier: tierMeta.id,
-          seed: msg.seed,
-        });
-        const benchEngine = new SimulationEngine({
-          soc,
-          scheduler,
-          workload,
-          observationMode: msg.observationMode,
-          coolingStrength: msg.coolingStrength,
-        });
-        const metrics = benchEngine.runToCompletion();
-        const score = scoreSimulation(metrics, soc, tierMeta.id);
-        summaries.push({
-          socId: soc.id,
-          socName: soc.name,
-          schedulerId: scheduler.id,
-          schedulerName: scheduler.name,
-          workloadTier: tierMeta.id,
-          seed: msg.seed,
-          observationMode: msg.observationMode,
-          coolingStrength: msg.coolingStrength,
-          simVersion: SIM_VERSION,
-          metrics,
-          score,
-        });
-      }
-
+      const suiteType: SuiteType = msg.suiteType ?? 'dev';
+      const summaries = runFourTierSuite(
+        msg.socId,
+        msg.schedulerId,
+        suiteType,
+        msg.seed,
+        msg.observationMode,
+        msg.coolingStrength,
+      );
       const out: WorkerOutboundMessage = {
         type: 'SUITE_RESULT',
         summaries,
+      };
+      self.postMessage(out);
+      break;
+    }
+    case 'RUN_AB_SUITE': {
+      const suiteType: SuiteType = msg.suiteType ?? 'dev';
+      const summariesA = runFourTierSuite(
+        msg.socId,
+        msg.schedulerAId,
+        suiteType,
+        msg.seed,
+        msg.observationMode,
+        msg.coolingStrength,
+      );
+      const summariesB = runFourTierSuite(
+        msg.socId,
+        msg.schedulerBId,
+        suiteType,
+        msg.seed,
+        msg.observationMode,
+        msg.coolingStrength,
+      );
+      const out: WorkerOutboundMessage = {
+        type: 'AB_SUITE_RESULT',
+        socId: msg.socId,
+        summariesA,
+        summariesB,
+      };
+      self.postMessage(out);
+      break;
+    }
+    case 'RUN_PARETO_MATRIX': {
+      const suiteType: SuiteType = msg.suiteType ?? 'dev';
+      const rows: ParetoSchedulerRow[] = ALL_SCHEDULERS.map((sch) => ({
+        schedulerId: sch.id,
+        schedulerName: sch.name,
+        shortLabel: sch.shortLabel,
+        summaries: runFourTierSuite(
+          msg.socId,
+          sch.id,
+          suiteType,
+          msg.seed,
+          msg.observationMode,
+          msg.coolingStrength,
+        ),
+      }));
+      const out: WorkerOutboundMessage = {
+        type: 'PARETO_MATRIX_RESULT',
+        socId: msg.socId,
+        rows,
+      };
+      self.postMessage(out);
+      break;
+    }
+    case 'RUN_CROSS_SOC_COMPARATOR': {
+      const suiteType: SuiteType = msg.suiteType ?? 'dev';
+      const rows: CrossSoCScoreComparison[] = ALL_SOCS.map((soc) => {
+        const targetSummaries = runFourTierSuite(
+          soc.id,
+          msg.schedulerId,
+          suiteType,
+          msg.seed,
+          msg.observationMode,
+          msg.coolingStrength,
+        );
+        const targetAgg = computeCrossScenarioAggregate(targetSummaries.map((s) => s.score));
+        const baseAgg =
+          msg.schedulerId === 'balanced'
+            ? targetAgg
+            : computeCrossScenarioAggregate(
+                runFourTierSuite(
+                  soc.id,
+                  'balanced',
+                  suiteType,
+                  msg.seed,
+                  msg.observationMode,
+                  msg.coolingStrength,
+                ).map((s) => s.score),
+              );
+        return buildCrossSoCComparison({
+          soc,
+          absoluteTotal: targetAgg.finalAggregate,
+          baselineTotal: baseAgg.finalAggregate,
+          fluency: targetAgg.avgFluency,
+          thermal: targetAgg.avgThermal,
+          efficiency: targetAgg.avgEfficiency,
+          speed: targetAgg.avgSpeed,
+        });
+      });
+      const out: WorkerOutboundMessage = {
+        type: 'CROSS_SOC_COMPARATOR_RESULT',
+        schedulerId: msg.schedulerId,
+        rows,
       };
       self.postMessage(out);
       break;

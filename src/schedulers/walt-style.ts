@@ -32,23 +32,47 @@ export const waltStyleScheduler: SchedulerPlugin = {
     const UP_MIGRATE_PRIME = 620;
     const UP_MIGRATE_MID = 340;
 
-    // 依視窗預測需求分流，並保留既有親和性減少跨叢集遷移成本
-    const urgentTasks = tasks.filter(
-      (t) => t.isFrameCritical || t.recentWindowDemand >= UP_MIGRATE_PRIME,
+    // 嚴格區分前台幀、互動突發與背景任務，避免長期滿載的 bg_compute 憑高 recentWindowDemand 餓死互動突發
+    const frameTasks = tasks.filter((t) => t.isFrameCritical);
+    const interactiveTasks = tasks.filter(
+      (t) => !t.isFrameCritical && t.kind === 'interactive_burst',
     );
-    const mediumTasks = tasks.filter(
+    const heavyBgTasks = tasks.filter(
       (t) =>
-        !urgentTasks.includes(t) &&
-        (t.kind === 'interactive_burst' || t.recentWindowDemand >= UP_MIGRATE_MID),
+        !t.isFrameCritical &&
+        t.kind !== 'interactive_burst' &&
+        t.recentWindowDemand >= UP_MIGRATE_PRIME,
     );
-    const lightTasks = tasks.filter(
-      (t) => !urgentTasks.includes(t) && !mediumTasks.includes(t),
+    const mediumOtherTasks = tasks.filter(
+      (t) =>
+        !t.isFrameCritical &&
+        t.kind !== 'interactive_burst' &&
+        t.recentWindowDemand < UP_MIGRATE_PRIME &&
+        t.recentWindowDemand >= UP_MIGRATE_MID,
+    );
+    const lightOtherTasks = tasks.filter(
+      (t) =>
+        !t.isFrameCritical &&
+        t.kind !== 'interactive_burst' &&
+        t.recentWindowDemand < UP_MIGRATE_MID,
     );
 
     const frameFirstPool = primeCores.concat(midCores, littleCores);
-    assignTasksPreservingAffinity(urgentTasks, frameFirstPool, coreAssignments, assigned);
+    assignTasksPreservingAffinity(frameTasks, frameFirstPool, coreAssignments, assigned);
     assignTasksPreservingAffinity(
-      mediumTasks,
+      interactiveTasks,
+      primeCores.concat(midCores, littleCores),
+      coreAssignments,
+      assigned,
+    );
+    // 高需求背景／IO 任務依熱餘量決定是否開放 Prime/Mid（避免無止境拉爆熱點）
+    const heavyBgPool =
+      headroom < 0.35
+        ? midCores.concat(littleCores)
+        : midCores.concat(primeCores, littleCores);
+    assignTasksPreservingAffinity(heavyBgTasks, heavyBgPool, coreAssignments, assigned);
+    assignTasksPreservingAffinity(
+      mediumOtherTasks,
       midCores.concat(littleCores, primeCores),
       coreAssignments,
       assigned,
@@ -59,7 +83,7 @@ export const waltStyleScheduler: SchedulerPlugin = {
       headroom < 0.3
         ? littleCores.concat(midCores.slice(0, 1))
         : littleCores.concat(sortCoresByTierAsc(midCores));
-    assignTasksPreservingAffinity(lightTasks, bgPool, coreAssignments, assigned);
+    assignTasksPreservingAffinity(lightOtherTasks, bgPool, coreAssignments, assigned);
 
     const clusterFreqMhz: Record<string, number> = {};
     for (const cl of obs.clusters) {

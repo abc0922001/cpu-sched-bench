@@ -1,0 +1,93 @@
+import type { SoCProfile } from '../sim/types';
+
+const VERIFIED_DATE = '2026-12-25';
+
+export const snapdragon8Elite: SoCProfile = {
+  id: 'snapdragon-8-elite',
+  name: 'Qualcomm Snapdragon 8 Elite',
+  vendor: 'Qualcomm',
+  processNode: 'TSMC 3nm (N3E)',
+  architectureSummary: '2+6 雙叢集自研 Oryon 全大核（2x Prime @ 4.32GHz + 6x Performance @ 3.53GHz）',
+  defaultSchedulerId: 'walt-style',
+  clusters: [
+    {
+      id: 'perf',
+      name: 'Performance (Oryon Gen 2)',
+      tier: 'big',
+      coreCount: 6,
+      archName: 'Qualcomm Oryon Gen 2 (Perf)',
+      ipcFactor: 1.08,
+      idlePowerMw: 16,
+      leakageBaseMw: 34,
+      dvfsTransitionUs: 38,
+      opps: [
+        { freqMhz: 1017, voltageMv: 590, dynamicPowerMw: 195, capacity: 215 },
+        { freqMhz: 1555, voltageMv: 645, dynamicPowerMw: 350, capacity: 329 },
+        { freqMhz: 2112, voltageMv: 715, dynamicPowerMw: 575, capacity: 447 },
+        { freqMhz: 2649, voltageMv: 795, dynamicPowerMw: 865, capacity: 561 },
+        { freqMhz: 3148, voltageMv: 890, dynamicPowerMw: 1245, capacity: 666 },
+        { freqMhz: 3532, voltageMv: 975, dynamicPowerMw: 1620, capacity: 747 },
+      ],
+    },
+    {
+      id: 'prime',
+      name: 'Prime (Oryon Gen 2)',
+      tier: 'prime',
+      coreCount: 2,
+      archName: 'Qualcomm Oryon Gen 2 (Prime)',
+      ipcFactor: 1.21,
+      idlePowerMw: 24,
+      leakageBaseMw: 58,
+      dvfsTransitionUs: 42,
+      opps: [
+        { freqMhz: 1152, voltageMv: 605, dynamicPowerMw: 290, capacity: 273 },
+        { freqMhz: 1843, voltageMv: 675, dynamicPowerMw: 565, capacity: 437 },
+        { freqMhz: 2534, voltageMv: 760, dynamicPowerMw: 960, capacity: 601 },
+        { freqMhz: 3206, voltageMv: 860, dynamicPowerMw: 1510, capacity: 760 },
+        { freqMhz: 3801, voltageMv: 965, dynamicPowerMw: 2210, capacity: 901 },
+        { freqMhz: 4320, voltageMv: 1065, dynamicPowerMw: 3040, capacity: 1024 },
+      ],
+    },
+  ],
+  migrationCostUs: {
+    intraCluster: 22,
+    interCluster: 68,
+  },
+  thermal: {
+    tEnvDefaultC: 25,
+    cCoreJPerK: 1.12,
+    cSkinJPerK: 5.5,
+    rCoreToSkinKPerW: 4.3,
+    rSkinToEnvNomKPerW: 2.95,
+    leakageBetaPerK: 0.031,
+    tCoreSoftThrottleC: 80,
+    tCoreHardThrottleC: 96,
+    tSkinSoftThrottleC: 41.5,
+    tSkinHardThrottleC: 46.5,
+    minThrottleRatio: 0.3,
+  },
+  provenance: [
+    {
+      field: 'clusters.*.coreCount / maxFreqMhz / archName',
+      source: 'Qualcomm Snapdragon 8 Elite (SM8750) 公開規格（2x 4.32GHz + 6x 3.53GHz Oryon）',
+      sourceUrl: 'https://www.qualcomm.com',
+      verifiedAt: VERIFIED_DATE,
+      confidence: 'medium',
+      approximationNote: '來源為首頁域參考，未附單一規格書直鏈，故採 medium 標記（亦存在 4.47GHz for Galaxy 變體）。',
+    },
+    {
+      field: 'clusters.*.opps (voltageMv / dynamicPowerMw / capacity)',
+      source: '工程推估模型（TSMC 3nm N3E 雙叢集全大核，η_pmic = 1.0 保守上界）',
+      verifiedAt: VERIFIED_DATE,
+      confidence: 'low',
+      approximationNote: '無公開原廠 OPP 電壓與毫瓦表；本機尚未導入該型號 SOCPK 實測曲線。',
+    },
+    {
+      field: 'thermal (cCoreJPerK / cSkinJPerK / rCoreToSkinKPerW / rSkinToEnvNomKPerW)',
+      source: '二階 RC 集總等效熱網路推估（旗艦均熱板散熱等級）',
+      verifiedAt: VERIFIED_DATE,
+      confidence: 'low',
+      approximationNote: 'C_skin (5.5 J/K) 為局部均熱板等效熱容，R_sa_nom (2.95 K/W) 反映旗艦級散熱面積。',
+    },
+  ],
+};
