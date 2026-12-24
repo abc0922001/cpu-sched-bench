@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var saved = localStorage.getItem('cpu-sched-bench:color-scheme');
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) {
+          meta.setAttribute(
+            'content',
+            saved === 'dark' || saved === 'light dark' || saved === 'light'
+              ? saved
+              : 'light',
+          );
+        }
+      } catch (e) {
+        var fallbackMeta = document.querySelector('meta[name="color-scheme"]');
+        if (fallbackMeta) fallbackMeta.setAttribute('content', 'light');
+      }
+    </script>
+    <title>cpu-sched-bench — Mobile CPU Scheduling Arena</title>
+    <meta
+      name="description"
+      content="行動裝置純 CPU 調度演算法競技場：確定性模擬、二階 RC 熱網路、120fps 幀準備死線與 100 分制評分。"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <a class="skip-link visually-hidden" href="#arena-main-title">跳至主要內容</a>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

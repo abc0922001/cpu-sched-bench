@@ -1,198 +1,82 @@
 ---
-version: alpha
-name: Retool
-description: "Build, deploy, and manage internal tools with Retool's unified engine. Connect to any database, API, or LLM. Leverage AI throughout your business."
-sourceUrl: "https://www.retool.com"
-
-colors:
-  primary: "#518dd2"
-  on-primary: "#ffffff"
-  background: "#151515"
-  surface: "#242424"
-  border: "#433e38"
-  text: "#e9ebdf"
-  text-muted: "#151515"
-  accent: "#433e38"
-
-typography:
-  display:
-    fontFamily: "saansFont, saansFont Fallback, sans-serif"
-    fontSize: 45px
-    fontWeight: 300
-    lineHeight: 1.05
-    letterSpacing: -0.449231px
-  heading:
-    fontFamily: "saansFont, saansFont Fallback, sans-serif"
-    fontSize: 45px
-    fontWeight: 300
-    lineHeight: 1.05
-    letterSpacing: -0.449231px
-  body:
-    fontFamily: "saansFont, saansFont Fallback, sans-serif"
-    fontSize: 22px
-    fontWeight: 380
-    lineHeight: 1.2
-    letterSpacing: -0.224615px
-  mono:
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace"
-    fontSize: 12px
-    fontWeight: 400
-    lineHeight: 1.33
-    letterSpacing: 0.132308px
-
-spacing:
-  base: 2px
-  scale: [2, 4, 6, 8, 10, 12, 14, 16, 20, 24]
-
-radius:
-  sm: 4px
-  md: 5px
-  lg: 16px
-  xl: 24px
-  pill: 9999px
-
-shadows:
-  card: "rgb(255, 255, 255) 0px 0px 0px 0px, rgb(233, 234, 231) 0px 0px 0px 1px, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
-  elevated: "rgb(255, 255, 255) 0px 0px 0px 0px, rgb(233, 234, 231) 0px 0px 0px 1px, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
-
-motion:
-  duration-fast: 200ms
-  duration-base: 400ms
-  duration-slow: 600ms
-  easing: "cubic-bezier(0.72, 0, 0.12, 1)"
-
-breakpoints: [400px, 544px, 640px, 768px, 1024px, 1200px, 1280px, 1440px, 1441px, 1920px, 2240px]
+version: "1.0.0"
+name: cpu-sched-bench
+subtitle: "Mobile CPU Scheduling Arena"
+description: "High-density warm-paper engineering workbench for comparing mobile CPU scheduling algorithms, DVFS policies, thermal throttling, and 120fps frame preparation under deterministic workloads."
+derivedFrom: "Structural density, hairline-grid elevation, and 2px micro-spacing adapted from a third-party Retool DESIGN.md analysis (non-official, zero brand assets, zero brand colors, zero original fonts retained)."
 ---
 
-## Rationale
+# `cpu-sched-bench` 設計規範
 
-Retool positions itself as an enterprise-grade internal tools platform trusted by 10,000+ teams. The design system reflects this maturity: a dark mode palette with carefully restrained contrast, a single custom typeface (Saans) at generous scales, and a color vocabulary anchored by a mid-tone blue primary (#518dd2) rather than a vivid accent. The system is built for long production workflows, not conversion funnels—the measured tokens reveal a designer's discipline in holding back, choosing legibility and calm over novelty. The display and heading scales sit identically at 45px with light weight (300) and tight negative letter-spacing, signaling editorial confidence. This is a B2B platform where users build, not browse; the interface recedes to let application logic breathe.
+> 本規範為 `cpu-sched-bench` 專屬視覺系統，優先於原始模板。保留高密度工程工具的細線網格、平面階層與精準留白；融合暖象牙紙面與襯線標題氣質，但維持緊湊工具資訊密度（不做成編輯式低密度頁面，亦不採用近黑底配紫色）。
 
-The dark background (#151515) with elevated surfaces (#242424) and a muted, warm-beige text color (#e9ebdf) create a professional coding environment aesthetic—reminiscent of IDE dark themes. This choice supports both brand positioning and practical ergonomics for teams spending hours in the interface. The border color (#433e38) is intentionally desaturated and warm, avoiding harsh grays and maintaining visual cohesion. There are no bright warnings or playful accents; instead, the primary blue is the single visual lever for hierarchy and CTAs, reinforcing focus.
+## 1. 主題與色彩系統
 
-Spacing and motion values are moderate and predictable: a 2px base unit scaling in standard increments, motion durations between 200–600ms with a custom cubic-bezier easing that feels slightly snappier than linear but not jarring. Shadows are understated—a 1px border-like stroke rather than drop shadows—keeping the interface flat and modern. The 11 breakpoints spanning 400px to 2240px indicate a design system built from mobile to ultra-wide, yet one that prioritizes the desktop production environment where most work happens.
+預設開啟**淺色暖紙主題**（初次載入無 `localStorage` 紀錄時 `<meta name="color-scheme">` 設為 `light`）。深色模式僅作為次要設定選項，維持低飽和暖炭灰路線（嚴禁近黑底配紫色）。
 
-## 1. Visual Theme & Atmosphere
+### 1.1 語意色彩 Token（`light-dark()`）
 
-Retool's interface emulates the working environment of engineers and data teams. The dark theme is not a cosmetic choice but a functional one: reducing eye strain during extended sessions and signaling technical credibility. The palette—deep charcoal background, medium-gray surfaces, warm stone accents—avoids the "neon-on-black" cliché of gaming or crypto aesthetics. Instead, it reads as a professional workspace: pragmatic, calm, and serious about the work being done inside it.
+| Token | Light（預設暖紙） | Dark（次要暖炭灰） | 用途與 WCAG 2.1 對比驗證 |
+| :--- | :--- | :--- | :--- |
+| `--bg-page` | `#FAF8F2` | `#1D1C19` | 頁面畫布底色 |
+| `--bg-surface` | `#F0EBDA` | `#282621` | 卡片、控制列與圖表面板底色 |
+| `--bg-elevated` | `#FAF8F2` | `#302D27` | 對話框、浮層與表頭底色 |
+| `--bg-inset` | `#E6DFC9` | `#211F1B` | 內嵌讀數格、圖表槽與滑桿軌道背景 |
+| `--text-primary` | `#232323` | `#EFECE4` | 主要文字（Light 對頁面 `14.80:1`、對面板 `13.17:1`；Dark 對頁面 `14.43:1`、對面板 `12.80:1`） |
+| `--text-secondary` | `#665D41` | `#B8AE94` | 標籤與次要說明（Light 對頁面 `6.17:1`、對面板 `5.49:1`；Dark 對頁面 `7.72:1`、對面板 `6.85:1`） |
+| `--accent-fill` | `#CDBB83` | `#CDBB83` | **嚴格僅供填色、選取態底色與裝飾邊框；禁止直接當文字色**（上疊深色文字 `#232323` = `8.26:1` / `#1D1C19` = `8.95:1`） |
+| `--accent-control` | `#6E5D28` | `#CDBB83` | 原生表單 `accent-color`（Light 對 `#FAF8F2` = `6.07:1`、對 `#F0EBDA` = `5.40:1`，避開淺色勾選符號對比不足） |
+| `--hairline-deco` | `#D8D0B8` | `#3D3A32` | 純裝飾分隔線與圖表輔助網格 |
+| `--hairline-ui` | `#7A7055` | `#8A816B` | 互動元件邊框（Light 對 `#F0EBDA` = `4.12:1`；Dark 對 `#282621` = `3.91:1`，符合 WCAG 1.4.11 >= `3:1`） |
+| `--focus-ring` | `#1E4F7A` | `#74BDD9` | `:focus-visible` 3px 外框（Light 對 `#FAF8F2` = `8.06:1`） |
 
-The single-color accent strategy (blue primary) means hierarchy relies on scale, weight, and position rather than color bombast. Secondary actions, inputs, and containers use surface colors and borders. This creates visual breathing room and trains users' eyes to seek the blue primary when they need to act. The choice reflects enterprise UX maturity: less decoration, more signal.
+### 1.2 色覺友善圖表與狀態三態（嚴禁僅靠紅／綠區分）
 
-## 2. Color System
+| 狀態 | Light 色票 | Dark 色票 | 幾何標記 | 填紋／線型 | 文字徽章 | Light 對 `#F0EBDA` 對比 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 正常（`<= 8.333ms`） | `#1D5C75` | `#74BDD9` | `●`（實心圓） | 實心填充 | `OK` | `6.20:1`（Dark `7.21:1`） |
+| 輕度掉幀（`8.333–16.667ms`） | `#8C5100` | `#E6AD47` | `▲`（實心三角） | 單斜紋（45 deg） | `DROP-1` | `5.35:1`（Dark `7.51:1`） |
+| 嚴重卡頓（`> 16.667ms`） | `#9E3018` | `#F08A72` | `◆`（實心菱形） | 交叉網紋 | `JANK` | `6.09:1`（Dark `6.18:1`） |
 
-**Primary:** #518dd2 (mid-tone blue)
-- Used for CTAs, active states, and key UI affordances
-- Soft enough to live on dark backgrounds without glare
-- Provides adequate contrast on both #151515 and #242424
+**窄柱可讀性規定**：ECG 圖表柱寬小於 6px 無法辨識斜紋時，仍須於掉幀柱頂端繪製清晰幾何標記（`▲` / `◆`），並提供常駐圖例。
 
-**Neutral backbone:**
-- **Background:** #151515 (near-black, app canvas)
-- **Surface:** #242424 (card, panel, elevated regions; 36-level lift)
-- **Text:** #e9ebdf (warm, off-white; nearly black text inverted)
-- **Border:** #433e38 (warm taupe, desaturated; all dividers and edges)
-- **Text-muted:** #151515 (same as background, for disabled/secondary text)
+熱控與功耗雙曲線專用色：
+- `T_core`（裸晶溫度）：`light-dark(#9E3018, #F08A72)` 實線
+- `T_skin`（局部均熱板／中框溫度）：`light-dark(#8C5100, #E6AD47)` 長虛線
+- `P_total`（總功耗 mW）：`light-dark(#1D5C75, #74BDD9)` 細實線＋半透明填色
+- 軟／硬降頻門檻參考線：`light-dark(#665D41, #B8AE94)` 點線標示文字
 
-The warm bias in neutrals (#433e38 borders, #e9ebdf text) prevents the interface from feeling cold or clinical. This is not a pure grayscale system; it has subtle warmth that suggests craft and intention. The border color is notably darker than typical "light gray" dividers in light-mode systems, maintaining visual separation while remaining recessive.
+## 2. 字體排版系統
 
-**Color relationships:** The ~144-level difference between background and surface (#151515 → #242424) is meaningful but not dramatic, creating subtle visual layering. The ~180-level difference between surface and text (#242424 → #e9ebdf) ensures comfortable reading without aggressive contrast.
+| 角色 | `font-family` | 尺度與權重 | 行高 | 關鍵規則 |
+| :--- | :--- | :--- | :--- | :--- |
+| 標題（H1–H3） | `'STIX Two Text Variable', 'STIX Two Text', 'Noto Serif TC', 'Songti TC', 'PMingLiU', Georgia, serif` | H1 `24px / 600`、H2 `16px / 600`、H3 `14px / 600` | `1.15–1.25` | 緊湊工具尺度，呈現暖紙學術精密感 |
+| 內文與控制項 | `'Google Sans Flex Variable', 'Google Sans Flex', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei UI', system-ui, sans-serif` | `14px / 400–500`、輔助 `12.5px` | `1.45` | `font-size-adjust: from-font` 消除換字 CLS |
+| 數字、代碼與標籤 | `'Intel One Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace` | KPI `22px / 500`、表內 `12.5px / 400`、徽章 `11.5px / 500` | `1.25` | 全面啟用 `font-variant-numeric: tabular-nums` |
 
-## 3. Typography
+### 字體載入與備援策略
+- 拉丁文與等寬數字透過 Fontsource 本機打包（僅匯入必要 `latin` / `wght` 子集），確保離線可用。
+- 正體中文 CJK（`Noto Sans TC`、`Noto Serif TC`）透過 Google Fonts `display=swap` 按 `unicode-range` 動態分塊載入；斷網無縫退回台灣常見系統字型。
 
-**Type family:** Saans (custom) with monospace fallback for code
-- Consistently applied: display, heading, and body all use Saans
-- Reinforces brand cohesion and signals intentional design
+## 3. 間距、圓角、階層與動效
 
-**Scale and weight:**
-- **Display/Heading:** 45px, weight 300, 1.05 line-height, -0.45px letter-spacing
-  - Tight tracking (negative letter-spacing) adds sophistication and compresses the visual footprint
-  - Light weight keeps large text airy and readable
-  - Primarily used for hero and section headlines
-- **Body:** 22px, weight 380, 1.2 line-height, -0.22px letter-spacing
-  - Substantially larger than typical "body" (16–18px) on marketing sites
-  - Reflects Retool's audience: technical, detail-oriented, expects clarity
-  - Moderate weight (380) is heavier than display, improving reading comfort at longer lengths
-- **Mono:** 12px, weight 400 (standard)
-  - Code samples, API references, terminal output
-  - System monospace stack ensures rendering fidelity across platforms
+- **基礎刻度**：`2px` 倍數（`2, 4, 6, 8, 10, 12, 16, 20, 24`）。
+- **平面階層**：禁止浮誇投影；層級一律以底色差（`--bg-page` → `--bg-surface` → `--bg-inset`）與 `1px solid` 細線表達。
+- **圓角**：面板／表格外框 `4px`、按鈕／輸入框 `4px`、徽章／狀態膠囊 `9999px`、圖表內部柱體 `0px`。
+- **動效**：`--ease-sharp: cubic-bezier(0.72, 0, 0.12, 1)`、`--dur-fast: 150ms`、`--dur-base: 260ms`；`@media (prefers-reduced-motion: reduce)` 下將過渡縮短至近即時。
 
-**Tracking rationale:** Negative letter-spacing across all scales reinforces the custom typeface and adds a refined, editorial feel. It's modern without being trendy.
+## 4. 核心元件規範
 
-## 4. Components & Patterns
+1. **`toolbar-strip`（控制列）**：單列或多列細線網格排列，所有原生 `<select>` / `<input>` / `<button>` 皆具 `min-block-size: 32px` 與明確 `<label for>`。
+2. **`metric-cell`（KPI 格）**：上方等寬小標（`--text-secondary`），下方 `tabular-nums` 大字讀數（`--text-primary`），邊界以 `1px solid var(--hairline-deco)` 分隔。
+3. **`core-matrix`（核心狀態矩陣）**：依 SoC 叢集拓撲分群顯示頻率、硬體上限與負載率條，忙碌／空閒／遷移皆附文字標籤與幾何標記。
+4. **`chart-panel`（Canvas 儀表卡）**：外層 `<figure>` 包覆高 DPI `<canvas>`、`<figcaption>`、常駐圖例與同步語意化摘要數值列（供螢幕閱讀器存取）。
+5. **`data-table`（跑分／明細表）**：語意化 `<table>` + `<caption>` + `scope="col"/"row"` + sticky 表頭；外層 `tabindex="0" role="region"` 支援純鍵盤捲動；容器寬度 `< 620px` 時依 `@container` 轉為卡片堆疊。
+6. **原生 `<dialog>` 與 `[popover]`**：SoC 參數來源與信心度明細採用 `<dialog>`（`command="show-modal"`、`closedby="any"`）；主題切換與名詞解釋採用 `[popover]`。
 
-**Shadows & elevation:** Both `card` and `elevated` shadows are identical and minimal—a 1px stroke in text color (#e9ebdf) with no blur. This is not a skeuomorphic or depth-based system. Elevation is communicated primarily through background color and position, not shadow depth. This keeps the interface flat, modern, and focused.
+## 5. 無障礙與強制對比規則
 
-**Borders & dividers:** The #433e38 border color is the workhorse. All cards, inputs, modals, and panels likely use a subtle border rather than a drop shadow, maintaining visual clarity and edge definition.
-
-**Button and CTA styling:** The primary blue (#518dd2) is reserved for primary actions. Secondary and tertiary buttons likely use transparent or surface-colored backgrounds with borders, maintaining visual hierarchy without creating cognitive overload.
-
-**Radius:** Small (4px), medium (5px), large (16px), and extra-large (24px) options provide flexibility from tight utility buttons to generous card radii. The "pill" option (9999px) is available for toggle and badge components.
-
-## 5. Spacing & Layout
-
-**Base unit:** 2px
-- Unusually small, allowing granular control over micro-spacing
-- Enables tight, intentional layouts without pixel-pushing
-
-**Scale:** [2, 4, 6, 8, 10, 12, 14, 16, 20, 24] multiples of base
-- Reaching 24 × 2 = 48px at maximum, providing generous cushion for the largest sections
-- The scale includes odd numbers (6, 10, 14, 20), avoiding rigid even-only progression and allowing custom, specific spacing decisions
-
-**Application:** 
-- Padding within components: likely 8–16px (4–8 base units)
-- Gaps between sections: 24–48px depending on visual weight
-- Margin from edge to first content: 16–24px on mobile, scaling up on desktop
-
-**Breakpoints:** 11 points from 400px (large phone) to 2240px (ultra-wide monitor) signal responsive investment. The density of points (especially 1024–1441px) suggests careful attention to tablet and mid-range laptop experiences where much B2B work occurs.
-
-## 6. Motion & Interaction
-
-**Duration tiers:**
-- **Fast (200ms):** Micro-interactions—hover states, dropdown toggles, focus indicators
-- **Base (400ms):** Standard transitions—modal open/close, panel slide, page navigation
-- **Slow (600ms):** Entrance animations, multi-step reveals, complex state changes
-
-**Easing:** `cubic-bezier(0.72, 0, 0.12, 1)`
-- Custom curve that starts fast and eases into the target (ease-out variant)
-- Avoids linear (feels mechanical) and ease-in-out (feels sluggish)
-- Creates a snappy, responsive feel appropriate for a tool where users expect instant feedback
-- The curve's behavior—sharp early acceleration—suggests interactions that prioritize perceived speed and agency
-
-**Application:** Loading spinners, button presses, form validation, drag-and-drop, panel expansions, and data table filtering likely all use these durations and easing to create a cohesive, fluid experience.
-
----
-
-## Accessibility
-
-### Contrast Ratios
-
-**Primary text (#e9ebdf) on background (#151515):**
-- Approximate luminance: #e9ebdf ≈ 0.84, #151515 ≈ 0.01
-- Contrast ratio: ~18:1 (well above WCAG AAA 7:1)
-- **Status:** Exceeds all standards; excellent readability
-
-**Primary blue (#518dd2) on background (#151515):**
-- Approximate luminance: #518dd2 ≈ 0.15
-- Contrast ratio: ~6.5:1 (above WCAG AA 4.5:1, approaching AAA)
-- **Status:** Meets AA; acceptable for interactive elements but may struggle in very small sizes or low-light conditions
-
-**Primary blue (#518dd2) on surface (#242424):**
-- Approximate luminance: #242424 ≈ 0.02
-- Contrast ratio: ~7.5:1 (exceeds AA)
-- **Status:** Strong; suitable for all button and link text
-
-**Border (#433e38) on background (#151515):**
-- Approximate luminance: #433e38 ≈ 0.06
-- Contrast ratio: ~2.5:1
-- **Status:** Below AA for text; acceptable only for decorative or non-text dividers. Borders should not carry semantic information without adequate contrast.
-
-### Minimum Requirements
-
-- **Touch targets:** All interactive elements (buttons, form inputs, tabs, radio buttons) must be at least 44×44px. Given the generous body size (22px) and likely padding of 8–16px, most default components should meet this. However, icon-only buttons and compact toolbars require explicit testing.
-  
-- **Focus indicators:** At minimum, a 2px solid outline in the primary blue (#518dd2) with 2px offset from the element boundary. This ensures keyboard users can identify their position. The high contrast of blue on dark backgrounds supports visibility.
-
-- **Color-only signaling:** Do not rely solely on color (e.g., "green for success, red for error") without icons, text labels, or other visual markers for colorblind users.
-
-- **Motion considerations:** The fast (200ms) and base (400ms) durations are safe for most users. Provide a `prefers-reduced-motion: reduce` media query to disable or significantly slow animations for users with vestibular disorders.
-
-- **Typography:** At 22px body size, the system is generous. Ensure line-length (character count per line) stays between 45–75 characters for optimal readability. Tight letter-spacing (-0.22px) is acceptable at large sizes but should be tested with long-form content.
+- 所有互動元件最小點擊目標 `>= 24×24 CSS px`（控制列按鈕 `>= 32px` 高）。
+- `:focus-visible` 使用 `3px solid var(--focus-ring)` 與 `outline-offset: 2px`。
+- `@media (forced-colors: active)` 下保留 `CanvasText` / `ButtonText` / `Highlight` 邊框與焦點環，不得只依賴背景填色表達選取態。
+- 禁用任何 Retool 品牌色（`#518dd2`）、深黑預設底（`#151515`）或原始字體（`Saans`、`Px Grotesk`）。

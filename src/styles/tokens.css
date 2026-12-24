@@ -1,0 +1,125 @@
+/* 對應 DESIGN.md 的語意設計 token（Light 暖紙預設 / Dark 低飽和暖炭灰次要選項） */
+:root {
+  color-scheme: light dark;
+
+  --bg-page-light: #faf8f2;
+  --bg-page-dark: #1d1c19;
+  --bg-surface-light: #f0ebda;
+  --bg-surface-dark: #282621;
+  --bg-elevated-light: #faf8f2;
+  --bg-elevated-dark: #302d27;
+  --bg-inset-light: #e6dfc9;
+  --bg-inset-dark: #211f1b;
+
+  --text-primary-light: #232323;
+  --text-primary-dark: #efece4;
+  --text-secondary-light: #665d41;
+  --text-secondary-dark: #b8ae94;
+
+  --accent-fill: #cdbb83;
+  --accent-ink: #232323;
+  --accent-control-light: #6e5d28;
+  --accent-control-dark: #cdbb83;
+
+  --hairline-deco-light: #d8d0b8;
+  --hairline-deco-dark: #3d3a32;
+  --hairline-ui-light: #7a7055;
+  --hairline-ui-dark: #8a816b;
+  --focus-ring-light: #1e4f7a;
+  --focus-ring-dark: #74bdd9;
+
+  /* 色覺友善非紅綠三態 */
+  --state-ok-light: #1d5c75;
+  --state-ok-dark: #74bdd9;
+  --state-drop-light: #8c5100;
+  --state-drop-dark: #e6ad47;
+  --state-jank-light: #9e3018;
+  --state-jank-dark: #f08a72;
+
+  /* 舊瀏覽器 @media fallback 預設 */
+  --bg-page: var(--bg-page-light);
+  --bg-surface: var(--bg-surface-light);
+  --bg-elevated: var(--bg-elevated-light);
+  --bg-inset: var(--bg-inset-light);
+  --text-primary: var(--text-primary-light);
+  --text-secondary: var(--text-secondary-light);
+  --accent-control: var(--accent-control-light);
+  --hairline-deco: var(--hairline-deco-light);
+  --hairline-ui: var(--hairline-ui-light);
+  --focus-ring: var(--focus-ring-light);
+  --state-ok: var(--state-ok-light);
+  --state-drop: var(--state-drop-light);
+  --state-jank: var(--state-jank-light);
+
+  /* 字體 */
+  --font-heading: 'STIX Two Text Variable', 'STIX Two Text', 'Noto Serif TC', 'Songti TC', 'PMingLiU', Georgia, serif;
+  --font-body: 'Google Sans Flex Variable', 'Google Sans Flex', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei UI', system-ui, sans-serif;
+  --font-mono: 'Intel One Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+  /* 間距與圓角（2px base） */
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 10px;
+  --sp-6: 12px;
+  --sp-8: 16px;
+  --sp-10: 20px;
+  --sp-12: 24px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-pill: 9999px;
+
+  /* 動效 */
+  --ease-sharp: cubic-bezier(0.72, 0, 0.12, 1);
+  --dur-fast: 150ms;
+  --dur-base: 260ms;
+
+  /* scrollbar fallback tokens */
+  --scrollbar-track: var(--bg-inset);
+  --scrollbar-thumb: var(--hairline-ui);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-page: var(--bg-page-dark);
+    --bg-surface: var(--bg-surface-dark);
+    --bg-elevated: var(--bg-elevated-dark);
+    --bg-inset: var(--bg-inset-dark);
+    --text-primary: var(--text-primary-dark);
+    --text-secondary: var(--text-secondary-dark);
+    --accent-control: var(--accent-control-dark);
+    --hairline-deco: var(--hairline-deco-dark);
+    --hairline-ui: var(--hairline-ui-dark);
+    --focus-ring: var(--focus-ring-dark);
+    --state-ok: var(--state-ok-dark);
+    --state-drop: var(--state-drop-dark);
+    --state-jank: var(--state-jank-dark);
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --bg-page: light-dark(var(--bg-page-light), var(--bg-page-dark));
+    --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+    --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
+    --bg-inset: light-dark(var(--bg-inset-light), var(--bg-inset-dark));
+    --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+    --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+    --accent-control: light-dark(var(--accent-control-light), var(--accent-control-dark));
+    --hairline-deco: light-dark(var(--hairline-deco-light), var(--hairline-deco-dark));
+    --hairline-ui: light-dark(var(--hairline-ui-light), var(--hairline-ui-dark));
+    --focus-ring: light-dark(var(--focus-ring-light), var(--focus-ring-dark));
+    --state-ok: light-dark(var(--state-ok-light), var(--state-ok-dark));
+    --state-drop: light-dark(var(--state-drop-light), var(--state-drop-dark));
+    --state-jank: light-dark(var(--state-jank-light), var(--state-jank-dark));
+  }
+}
+
+/* 將 <meta name="color-scheme"> 覆寫同步反映至 CSS color-scheme（含無 JS 保底） */
+:root:has(> head > meta[name='color-scheme'][content='light']) {
+  color-scheme: light;
+}
+:root:has(> head > meta[name='color-scheme'][content='dark']) {
+  color-scheme: dark;
+}

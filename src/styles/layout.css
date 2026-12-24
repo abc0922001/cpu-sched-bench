@@ -1,0 +1,132 @@
+.app-shell {
+  max-inline-size: 1480px;
+  margin-inline: auto;
+  padding: var(--sp-6) var(--sp-8) var(--sp-12);
+  display: grid;
+  gap: var(--sp-6);
+}
+
+.site-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+  padding-block-end: var(--sp-6);
+  border-block-end: 1px solid var(--hairline-deco);
+}
+
+.brand-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.brand-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-4);
+}
+
+.brand-subtitle {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.brand-note {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+.main-layout {
+  display: grid;
+  gap: var(--sp-6);
+}
+
+.control-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: var(--sp-6);
+  align-items: end;
+}
+
+.control-row-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+  padding-block-start: var(--sp-6);
+  border-block-start: 1px solid var(--hairline-deco);
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  border: 1px solid var(--hairline-deco);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  overflow: hidden;
+}
+
+.kpi-grid > .metric-cell {
+  border-inline-end: 1px solid var(--hairline-deco);
+  border-block-end: 1px solid var(--hairline-deco);
+}
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--sp-6);
+}
+
+.charts-subgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  gap: var(--sp-6);
+}
+
+.deferred-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 340px;
+}
+
+@supports not (content-visibility: auto) {
+  .deferred-section {
+    contain: layout style paint;
+  }
+}
+
+.panel-container {
+  container-type: inline-size;
+}
+
+.site-footer {
+  padding-block-start: var(--sp-6);
+  border-block-start: 1px solid var(--hairline-deco);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 640px) {
+  .app-shell {
+    padding: var(--sp-4);
+  }
+  .charts-subgrid {
+    grid-template-columns: 1fr;
+  }
+}
