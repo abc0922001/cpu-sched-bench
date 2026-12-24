@@ -33,3 +33,6 @@
 9. **版本與隱藏微擾**：`SIM_VERSION = '0.2.0-phase2'`、`PROMPT_VERSION = '1.0.0'`；`official_hidden` 套件強制鎖定 `blind`、`coolingStrength = 50`，並將 `deriveOfficialPerturbation(seed)` 產生的 `tEnvC`（`23–27°C`）傳入 `SimulationEngine`。
 10. **`Pixel*` 修正紀錄（Phase 2.1）**：修正 `src/schedulers/pixel-style.ts` 先前在 `headroom < 0.42` 時跳過 `tier === 'big'` 並把前景幀丟給慢速 `mid` 的 Bug（`8s Gen 4` 由 `74.1` 回升至 `86.3`、`Dimensity 9400` 由 `76.2` 回升至 `88.4`、`Tensor G5` 由 `84.9` 回升至 `87.4`）。
 11. **排行榜與 HTML 跳脫不變量（Phase 2.1）**：`LeaderboardEntry` 必含 `durationMs`；`isStrictOfficialLeaderboardEntry()` 嚴格限定 `official_hidden + blind + 50% + 30000ms + isOfficialEligible`，預設檢視僅顯示正式榜且 `all` 分區正式榜優先。所有 `innerHTML` 欄位必經 `& < > " '` 完整跳脫；`sourceUrl` 必驗證 `https?:` 協定。
+12. **GitHub Pages 部署踩坑（`base: './'`）**：
+    - `input-switch-polyfill@1.12.0` 內部以 `fetch(import.meta.resolve('./input-switch-polyfill.css'))` 載入樣式，Vite 預設不打包；已於 `vite.config.ts` 新增 `emitSwitchPolyfillCss()` plugin 在 build 時輸出 `assets/input-switch-polyfill.css`，維持延遲載入且零 404。
+    - `@container (width < 620px)` 堆疊表格規則必含 `table.data-table caption { display: block; }`，否則窄視窗下 `caption` 會被擠成垂直窄欄。
