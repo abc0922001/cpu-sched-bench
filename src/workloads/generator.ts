@@ -169,112 +169,140 @@ export function generateWorkload(opts: GenerateWorkloadOptions): WorkloadPlan {
       tBg += prng.nextRange(900, 1500);
     }
   } else if (opts.tier === 'heavy') {
-    // 重負載：高運算量連續 120fps 渲染準備 + 持續輔助計算積熱
+    // 重負載：高運算量連續 120fps 渲染準備 + 週期性脈衝尖峰 (burst wave) 考驗降頻穩定度
     const totalSlots = Math.floor(durationMs / VSYNC_PERIOD_MS);
     for (let k = 0; k < totalSlots; k += 1) {
       const t = k * VSYNC_PERIOD_MS;
-      const spike = k % 31 === 0 ? prng.nextRange(3.2, 5.2) : 0;
-      const ui = prng.nextRange(4.8, 7.6) + spike * 0.55;
-      const render = prng.nextRange(4.4, 7.2) + spike * 0.45;
+      const inWave = (t % 4200) < 1600;
+      const spike = inWave
+        ? prng.nextRange(2.4, 4.4)
+        : k % 29 === 0
+          ? prng.nextRange(2.8, 4.6)
+          : 0;
+      const ui = prng.nextRange(5.4, 8.2) + spike * 0.55;
+      const render = prng.nextRange(4.8, 7.8) + spike * 0.45;
       pushFramePair(t, ui, render);
     }
 
     // 頻繁互動事件
-    let tBurst = prng.nextRange(180, 450);
+    let tBurst = prng.nextRange(160, 400);
     while (tBurst < durationMs - 80) {
       tasks.push({
         kind: 'interactive_burst',
         priority: 15,
         arrivalMs: tBurst,
         deadlineMs: null,
-        workUnits: prng.nextRange(14, 30),
+        workUnits: prng.nextRange(16, 34),
         isFrameCritical: false,
         frameId: null,
         frameArrivalMs: null,
       });
-      tBurst += prng.nextRange(520, 960);
+      tBurst += prng.nextRange(460, 880);
     }
 
     // I/O 資源串流解壓執行緒
-    for (let lane = 0; lane < 2; lane += 1) {
-      let tIo = 50 + lane * 180;
+    for (let lane = 0; lane < 3; lane += 1) {
+      let tIo = 50 + lane * 140;
       while (tIo < durationMs - 200) {
         tasks.push({
           kind: 'io_worker',
           priority: 40,
           arrivalMs: tIo,
           deadlineMs: null,
-          workUnits: prng.nextRange(140, 260),
+          workUnits: prng.nextRange(160, 290),
           isFrameCritical: false,
           frameId: null,
           frameArrivalMs: null,
           ioEvents: [
-            { triggerRatio: 0.35, durationMs: prng.nextRange(4, 10) },
-            { triggerRatio: 0.72, durationMs: prng.nextRange(4, 10) },
+            { triggerRatio: 0.35, durationMs: prng.nextRange(4, 9) },
+            { triggerRatio: 0.72, durationMs: prng.nextRange(4, 9) },
           ],
         });
-        tIo += prng.nextRange(240, 420);
+        tIo += prng.nextRange(210, 360);
       }
     }
 
-    // 持續中高度背景輔助計算（促成 30 秒內真實熱累積）
-    for (let lane = 0; lane < 4; lane += 1) {
-      let tBg = lane * 80;
-      while (tBg < durationMs - 100) {
-        const work = prng.nextRange(1400, 2400);
+    // 週期性背景脈衝波（每 4.2s 一波 1.6s 高併發突波，迫使溫控進入進出切換）
+    for (let waveStart = 300; waveStart < durationMs - 300; waveStart += 4200) {
+      for (let lane = 0; lane < 6; lane += 1) {
         tasks.push({
           kind: 'bg_compute',
-          priority: 68 + lane,
-          arrivalMs: tBg,
+          priority: 66 + (lane % 4),
+          arrivalMs: waveStart + lane * 18,
           deadlineMs: null,
-          workUnits: work,
+          workUnits: prng.nextRange(2600, 3900),
           isFrameCritical: false,
           frameId: null,
           frameArrivalMs: null,
         });
-        tBg += prng.nextRange(1100, 1500);
+      }
+    }
+    // 基礎持續輔助計算
+    for (let lane = 0; lane < 4; lane += 1) {
+      let tBg = lane * 70;
+      while (tBg < durationMs - 100) {
+        tasks.push({
+          kind: 'bg_compute',
+          priority: 72 + lane,
+          arrivalMs: tBg,
+          deadlineMs: null,
+          workUnits: prng.nextRange(1300, 2100),
+          isFrameCritical: false,
+          frameId: null,
+          frameArrivalMs: null,
+        });
+        tBg += prng.nextRange(1200, 1650);
       }
     }
   } else {
-    // 極限負載：全核滿載背景壓測激烈搶核 + 前景 120fps 死線保護
+    // 極限負載：全核滿載背景壓測 + 週期性脈衝尖峰激烈搶核 + 前景 120fps 死線保護
     const totalSlots = Math.floor(durationMs / VSYNC_PERIOD_MS);
     for (let k = 0; k < totalSlots; k += 1) {
       const t = k * VSYNC_PERIOD_MS;
-      const spike = k % 23 === 0 ? prng.nextRange(3.5, 6.0) : 0;
-      const ui = prng.nextRange(5.2, 8.2) + spike * 0.5;
-      const render = prng.nextRange(4.8, 7.8) + spike * 0.5;
+      const inWave = (t % 3800) < 1500;
+      const spike = inWave
+        ? prng.nextRange(3.2, 5.6)
+        : k % 21 === 0
+          ? prng.nextRange(3.5, 5.8)
+          : 0;
+      const ui = prng.nextRange(5.8, 8.8) + spike * 0.5;
+      const render = prng.nextRange(5.2, 8.2) + spike * 0.5;
       pushFramePair(t, ui, render);
     }
 
     // 互動突發
-    let tBurst = prng.nextRange(120, 320);
+    let tBurst = prng.nextRange(110, 290);
     while (tBurst < durationMs - 80) {
       tasks.push({
         kind: 'interactive_burst',
         priority: 14,
         arrivalMs: tBurst,
         deadlineMs: null,
-        workUnits: prng.nextRange(18, 38),
+        workUnits: prng.nextRange(20, 42),
         isFrameCritical: false,
         frameId: null,
         frameArrivalMs: null,
       });
-      tBurst += prng.nextRange(420, 780);
+      tBurst += prng.nextRange(380, 720);
     }
 
-    // 10 條持續滿載背景壓測執行緒（覆蓋 8 核並造成真實競爭排隊）
+    // 10 條持續滿載背景壓測執行緒 + 脈衝波（每 3.8s 交替滿壓與短喘息以測試熱震盪）
     for (let lane = 0; lane < 10; lane += 1) {
-      const work = prng.nextRange(60000, 95000);
-      tasks.push({
-        kind: 'bg_compute',
-        priority: 70 + (lane % 5),
-        arrivalMs: lane * 5,
-        deadlineMs: null,
-        workUnits: work,
-        isFrameCritical: false,
-        frameId: null,
-        frameArrivalMs: null,
-      });
+      let tWave = lane * 8;
+      while (tWave < durationMs - 100) {
+        const work = prng.nextRange(4200, 6200);
+        tasks.push({
+          kind: 'bg_compute',
+          priority: 70 + (lane % 5),
+          arrivalMs: tWave,
+          deadlineMs: null,
+          workUnits: work,
+          isFrameCritical: false,
+          frameId: null,
+          frameArrivalMs: null,
+        });
+        tWave += 3800;
+      }
     }
   }
 

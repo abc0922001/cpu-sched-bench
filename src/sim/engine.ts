@@ -571,8 +571,8 @@ export class SimulationEngine {
     if (thermalObs.tCoreC > this.peakTCoreC) this.peakTCoreC = thermalObs.tCoreC;
     if (thermalObs.tSkinC > this.peakTSkinC) this.peakTSkinC = thermalObs.tSkinC;
 
-    const skinOver = Math.max(0, thermalObs.tSkinC - 38) / 8; // 38°C 起算，46°C = 1.0
-    const coreOver = Math.max(0, thermalObs.tCoreC - 75) / 20; // 75°C 起算，95°C = 1.0
+    const skinOver = Math.max(0, thermalObs.tSkinC - 33) / 12; // 33°C 溫感起算，45°C = 1.0
+    const coreOver = Math.max(0, thermalObs.tCoreC - 55) / 35; // 55°C 熱壓起算，90°C = 1.0
     this.thermalExcursionRaw += Math.max(skinOver, coreOver) * dtMs;
 
     const deficit = 1 - thermalObs.thermalCapRatio;

@@ -22,10 +22,10 @@ export const SCORE_WEIGHTS = {
 } as const;
 
 export const JANK_KNEE_OPTION_A: Readonly<Record<WorkloadTier, number>> = {
-  light: 0.008,
-  medium: 0.015,
-  heavy: 0.035,
-  extreme: 0.06,
+  light: 0.006,
+  medium: 0.012,
+  heavy: 0.025,
+  extreme: 0.045,
 };
 
 export const CROSS_SCENARIO_DAMPING_DEFAULTS = {
@@ -165,7 +165,7 @@ export function scoreSimulation(
   const jankScoreA01 = computeJankScoreOptionA(jankDensity, tier) / SCORE_WEIGHTS.fluencyJank;
   const jankScoreB01 = computeJankScoreOptionB(jankDensity) / SCORE_WEIGHTS.fluencyJank;
   // 僅於未掉幀幀對計算 MAD(Δft)，並乘上有效幀對覆蓋率防刷分
-  const rawPacing01 = Math.exp(-Math.pow(Math.max(0, pacingMadMs - 0.15) / 2.1, 1.25));
+  const rawPacing01 = Math.exp(-Math.pow(Math.max(0, pacingMadMs - 0.1) / 1.4, 1.25));
   const pacingScore01 = rawPacing01 * coverageRatio;
 
   const fluency = combineWeightedSubScores(SCORE_WEIGHTS.fluency, [
@@ -180,7 +180,7 @@ export function scoreSimulation(
 
   // 2. 溫控 Thermal (30.0 = 18.0 + 12.0)
   // S_excursion：持續高溫越界積分；S_throttle：重度降頻佔比 (<0.72) 與降頻震盪／斜率（與前者去重）
-  const excursion01 = Math.exp(-Math.pow(Math.max(0, metrics.thermalExcursionScoreRaw) / 0.55, 1.25));
+  const excursion01 = Math.exp(-Math.pow(Math.max(0, metrics.thermalExcursionScoreRaw) / 0.48, 1.25));
   const slewNorm = Math.min(2, Math.max(0, metrics.throttleSlewPerSec) / 0.12);
   const toggleNorm = Math.min(2, Math.max(0, metrics.throttleToggleCount) / 8);
   const throttleInstability =
@@ -204,9 +204,9 @@ export function scoreSimulation(
       ? metrics.totalEnergyMj / metrics.totalWorkUnitsCompleted
       : 0;
   const energyRatio = metrics.totalEnergyMj / Math.max(1e-6, idealEnergyMj);
-  // ratio ≈ 1.0 接近滿分；超過 1.05 後隨高頻動態與高溫漏電浪費平滑衰減
-  const energyScore01 = clamp(Math.exp(-Math.max(0, energyRatio - 1.05) * 0.55), 0, 1);
-  const idleWasteScore01 = Math.exp(-Math.pow(Math.max(0, metrics.idleHighFreqWasteRatio) / 0.18, 1.2));
+  // ratio ≈ 1.0 接近滿分；超過 1.0 後隨高頻動態與高溫漏電浪費平滑衰減
+  const energyScore01 = clamp(Math.exp(-Math.max(0, energyRatio - 1.0) * 0.82), 0, 1);
+  const idleWasteScore01 = Math.exp(-Math.pow(Math.max(0, metrics.idleHighFreqWasteRatio) / 0.16, 1.2));
 
   const efficiency = combineWeightedSubScores(SCORE_WEIGHTS.efficiency, [
     {
@@ -222,7 +222,7 @@ export function scoreSimulation(
   const burstP90Ms = quantile(sortedBursts, 0.9);
   const refBurstMs = computeSoCRefBurstMs(soc, tier);
   const burstRatio = sortedBursts.length > 0 ? burstP90Ms / Math.max(0.5, refBurstMs) : 0;
-  const burstScore01 = Math.exp(-Math.pow(Math.max(0, burstRatio - 1.15) / 2.2, 1.15));
+  const burstScore01 = Math.exp(-Math.pow(Math.max(0, burstRatio - 1.05) / 1.6, 1.15));
 
   const bgThroughputRatio =
     metrics.bgTargetWorkUnits > 0

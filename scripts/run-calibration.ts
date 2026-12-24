@@ -63,10 +63,10 @@ for (const soc of PHASE1_SOCS) {
 }
 
 const lines: string[] = [];
-lines.push('# `cpu-sched-bench` Phase 1.5 校準報告（72 組基準跑分）');
+lines.push('# `cpu-sched-bench` Phase 1.6 校準報告（72 組基準跑分）');
 lines.push('');
 lines.push(`> 產生時間：\`${new Date().toISOString().slice(0, 10)}\` · Seed：\`${seed}\` · 視角：\`blind\` · 散熱：\`50%\`（標稱被動散熱）· 模擬時長：\`30,000 ms\``);
-lines.push('> 狀態：**Phase 1.5 去重與 SOCPK 校準閘門（暫停待確認，尚未進入 Phase 2）**');
+lines.push('> 狀態：**Phase 1.6 熱點耦合與分數帶校準（暫停待確認，尚未進入 Phase 2）**');
 lines.push('> 掉幀曲線決議：正式採用 **方案 A**；方案 B 僅保留作為報告對照欄位。');
 lines.push('');
 
@@ -74,13 +74,13 @@ lines.push('');
 lines.push('## 1. SOCPK Geekbench 6 主板功耗去底噪換算與 `25°C / 65°C` 全核 OPP 掃描表');
 lines.push('');
 lines.push('> 參考來源：`SOCPK`（`socpk.com`）Geekbench 6 多核能效曲線圖表數位化讀點（拆機假電池量測主板功耗，已去螢幕功耗；原圖列入 `.gitignore` 未 commit 進 repo）。');
-lines.push('> **去底噪假設**：扣除主板非 CPU 底噪（PMIC / RAM / 待機漏電）—— `Tensor G5` 與 `Snapdragon 8s Gen 3` 採 `0.35 W`；`Apple A20 Pro` 因最低測點僅 `0.52 W`，保守採 `0.30 W`。');
+lines.push('> **去底噪與 `η_pmic` 假設**：公式 `P_cpu = η_pmic × (P_board - P_platform)`。本模型採 **`η_pmic = 1.0` 作為保守上界**（不臆測各機 VRM 轉換效率損耗）；下表同步列出若採 `η_pmic = 0.88` 之敏感度參考峰值。主板非 CPU 底噪假設：`Tensor G5` 與 `Snapdragon 8s Gen 3` 採 `0.35 W`；`Apple A20 Pro` 因最低測點僅 `0.52 W`，保守採 `0.30 W`。');
 lines.push('');
-lines.push('| SoC | SOCPK 原始曲線／測點 (W / GB6) | 去底噪估算 CPU 峰點 | 調整前 25°C 全核峰值 | 調整後 25°C 全核峰值 | 調整後 65°C 全核峰值 |');
-lines.push('| :--- | :--- | ---: | ---: | ---: | ---: |');
-lines.push('| Google Tensor G5 | 曲線 `1.41W (2,471)` → `5.00W (5,653)` → `9.00W (6,698)` | `~8.65 W` | 14.28 W | **8.66 W**（對齊） | 9.34 W |');
-lines.push('| Snapdragon 8s Gen 3 | 曲線 `2.26W (2,495)` → `5.00W (4,637)` → `7.73W (5,613)` | `~7.38 W` | 10.95 W | **7.42 W**（對齊） | 8.21 W |');
-lines.push('| Apple A20 Pro | 3 測點 `0.52W (1,660)`、`2.18W (5,007)`、`13.50W (13,021)` | `~13.20 W` | 12.45 W | **13.24 W**（對齊） | 13.64 W |');
+lines.push('| SoC | SOCPK 原始曲線／測點 (W / GB6) | 去底噪 (`η=1.0` 上界) | 若 `η=0.88` 參考 | 調整前 25°C | 調整後 25°C | 調整後 65°C |');
+lines.push('| :--- | :--- | ---: | ---: | ---: | ---: | ---: |');
+lines.push('| Google Tensor G5 | 曲線 `1.41W (2,471)` → `5.00W (5,653)` → `9.00W (6,698)` | `~8.65 W` | `~7.61 W` | 14.28 W | **8.66 W** | 9.34 W |');
+lines.push('| Snapdragon 8s Gen 3 | 曲線 `2.26W (2,495)` → `5.00W (4,637)` → `7.73W (5,613)` | `~7.38 W` | `~6.49 W` | 10.95 W | **7.42 W** | 8.21 W |');
+lines.push('| Apple A20 Pro | 3 測點 `0.52W (1,660)`、`2.18W (5,007)`、`13.50W (13,021)` | `~13.20 W` | `~11.62 W` | 12.45 W | **13.24 W** | 13.64 W |');
 lines.push('');
 
 for (const soc of PHASE1_SOCS) {
@@ -159,42 +159,62 @@ for (const tierMeta of WORKLOAD_TIERS) {
   lines.push('');
 }
 
-// 4. Pearson 相關係數矩陣（含調整前基準對照）
-const subMetrics: { label: string; values: number[] }[] = [
-  { label: 'fluencyJank', values: allRuns.map((r) => r.score.fluencyJank) },
-  { label: 'fluencyPacing', values: allRuns.map((r) => r.score.fluencyPacing) },
-  { label: 'thermalExc', values: allRuns.map((r) => r.score.thermalExcursion) },
-  { label: 'thermalThrot', values: allRuns.map((r) => r.score.thermalThrottle) },
-  { label: 'effEnergyWork', values: allRuns.map((r) => r.score.efficiencyEnergyPerWork) },
-  { label: 'effIdleWaste', values: allRuns.map((r) => r.score.efficiencyIdleWaste) },
-  { label: 'speedBurst', values: allRuns.map((r) => r.score.speedBurstLatency) },
-  { label: 'speedBgTput', values: allRuns.map((r) => r.score.speedBgThroughput) },
+// 4. Pearson 相關係數矩陣（n = 72 全部 vs n = 60 排除 PowerSave 離群組）
+const buildSubMetrics = (subset: readonly BenchmarkRunSummary[]) => [
+  { label: 'fluencyJank', values: subset.map((r) => r.score.fluencyJank) },
+  { label: 'fluencyPacing', values: subset.map((r) => r.score.fluencyPacing) },
+  { label: 'thermalExc', values: subset.map((r) => r.score.thermalExcursion) },
+  { label: 'thermalThrot', values: subset.map((r) => r.score.thermalThrottle) },
+  { label: 'effEnergyWork', values: subset.map((r) => r.score.efficiencyEnergyPerWork) },
+  { label: 'effIdleWaste', values: subset.map((r) => r.score.efficiencyIdleWaste) },
+  { label: 'speedBurst', values: subset.map((r) => r.score.speedBurstLatency) },
+  { label: 'speedBgTput', values: subset.map((r) => r.score.speedBgThroughput) },
 ];
 
-lines.push('## 4. 子指標 Pearson 相關係數矩陣（n = 72）');
+const subMetricsAll = buildSubMetrics(allRuns);
+const operableRuns = allRuns.filter((r) => r.schedulerId !== 'powersave');
+const subMetricsOp = buildSubMetrics(operableRuns);
+
+lines.push('## 4. 子指標 Pearson 相關係數矩陣（全體 `n = 72` 與排除 PowerSave 後 `n = 60`）');
 lines.push('');
-lines.push('| 子指標 | ' + subMetrics.map((m) => m.label).join(' | ') + ' |');
-lines.push('| :--- | ' + subMetrics.map(() => '---:').join(' | ') + ' |');
-for (const a of subMetrics) {
-  const row = subMetrics.map((b) => pearson(a.values, b.values).toFixed(2));
+lines.push('### 4.1 全部策略（n = 72）');
+lines.push('');
+lines.push('| 子指標 | ' + subMetricsAll.map((m) => m.label).join(' | ') + ' |');
+lines.push('| :--- | ' + subMetricsAll.map(() => '---:').join(' | ') + ' |');
+for (const a of subMetricsAll) {
+  const row = subMetricsAll.map((b) => pearson(a.values, b.values).toFixed(2));
   lines.push(`| ${a.label} | ${row.join(' | ')} |`);
 }
 lines.push('');
 
-const rJankPacing = pearson(subMetrics[0]!.values, subMetrics[1]!.values);
-const rExcThrot = pearson(subMetrics[2]!.values, subMetrics[3]!.values);
-const rJankBurst = pearson(subMetrics[0]!.values, subMetrics[6]!.values);
-
-lines.push('### 去重前後 Pearson r 對照（基準 `852c754` vs Phase 1.5）');
+lines.push('### 4.2 僅保留可運作策略（排除 PowerSave 離群組，n = 60）');
 lines.push('');
-lines.push('| 子指標對 | Phase 1 基準 (`852c754`) | Phase 1.5 調整後 | 變化說明 |');
-lines.push('| :--- | ---: | ---: | :--- |');
-lines.push(`| \`thermalExc\` vs \`thermalThrot\` | 0.95 | **${rExcThrot.toFixed(2)}** | 改以重度降頻佔比 (\`< 0.72\`) + 降頻斜率與切換次數衡量 |`);
-lines.push(`| \`fluencyJank\` vs \`fluencyPacing\` | 0.78 | **${rJankPacing.toFixed(2)}** | 僅對未掉幀幀對計 \`MAD(Δft)\` 並乘覆蓋率（防止掉幀洗分） |`);
-lines.push(`| \`fluencyJank\` vs \`speedBurst\` | 0.79 | **${rJankBurst.toFixed(2)}** | \`S_burst_lat\` 改相對該 SoC 理論單核基準時間正規化 |`);
+lines.push('| 子指標 | ' + subMetricsOp.map((m) => m.label).join(' | ') + ' |');
+lines.push('| :--- | ' + subMetricsOp.map(() => '---:').join(' | ') + ' |');
+for (const a of subMetricsOp) {
+  const row = subMetricsOp.map((b) => pearson(a.values, b.values).toFixed(2));
+  lines.push(`| ${a.label} | ${row.join(' | ')} |`);
+}
 lines.push('');
 
-// 5. A20 Pro 高分區擁擠與 T_core 未達軟降頻線原因分析
+const rJankPacingAll = pearson(subMetricsAll[0]!.values, subMetricsAll[1]!.values);
+const rExcThrotAll = pearson(subMetricsAll[2]!.values, subMetricsAll[3]!.values);
+const rJankBurstAll = pearson(subMetricsAll[0]!.values, subMetricsAll[6]!.values);
+
+const rJankPacingOp = pearson(subMetricsOp[0]!.values, subMetricsOp[1]!.values);
+const rExcThrotOp = pearson(subMetricsOp[2]!.values, subMetricsOp[3]!.values);
+const rJankBurstOp = pearson(subMetricsOp[0]!.values, subMetricsOp[6]!.values);
+
+lines.push('### 去重相關性關鍵對照（Phase 1 → Phase 1.5 → Phase 1.6）');
+lines.push('');
+lines.push('| 子指標對 | P1 (`n=72`) | P1.5 (`n=72`) | P1.6 (`n=72`) | **P1.6 條件 (`n=60`，排除 PowerSave)** |');
+lines.push('| :--- | ---: | ---: | ---: | ---: |');
+lines.push(`| \`thermalExc\` vs \`thermalThrot\` | 0.95 | 0.92 | ${rExcThrotAll.toFixed(2)} | **${rExcThrotOp.toFixed(2)}** |`);
+lines.push(`| \`fluencyJank\` vs \`fluencyPacing\` | 0.78 | 0.91 | ${rJankPacingAll.toFixed(2)} | **${rJankPacingOp.toFixed(2)}** |`);
+lines.push(`| \`fluencyJank\` vs \`speedBurst\` | 0.79 | 0.72 | ${rJankBurstAll.toFixed(2)} | **${rJankBurstOp.toFixed(2)}** |`);
+lines.push('');
+
+// 5. 熱點降頻峰值與為何 A20 Pro 總分低於 8s Gen 3
 const heavyExtremePerf = allRuns.filter(
   (r) =>
     r.schedulerId === 'performance' &&
@@ -204,19 +224,13 @@ const maxSkinPerf = Math.max(...heavyExtremePerf.map((r) => r.metrics.peakTSkinC
 const maxCorePerf = Math.max(...heavyExtremePerf.map((r) => r.metrics.peakTCoreC));
 const maxThrotPerf = Math.max(...heavyExtremePerf.map((r) => r.metrics.throttleTicksRatio));
 
-lines.push('## 5. 物理分析：為何 `T_core` 未跨過 `76°C` / `80°C` 與高分區擁擠建議');
+lines.push('## 5. 熱點降頻峰值與跨晶片分數差異解析');
 lines.push('');
-lines.push(`- **目前 \`Performance\` 在 \`heavy\`/\`extreme\` 峰值（SOCPK 功耗校準後）**：裸晶最高 \`${maxCorePerf.toFixed(1)}°C\`、局部均熱板 \`T_skin\` 最高 \`${maxSkinPerf.toFixed(1)}°C\`、最大降頻佔比 \`${(maxThrotPerf * 100).toFixed(1)}%\`。`);
-lines.push('- **為何 `heavy`/`extreme` 下 `T_core` 幾乎不跨過 `76°C`（Tensor G5）或 `80°C`（A20 Pro）？**');
-lines.push('  1. **熱瓶頸先撞 `T_skin` 而非 `T_core`**：依現行二階 RC 熱阻設定，`R_cs = 2.1–2.9 K/W`，當 CPU 平均功耗為 `6–8 W` 時，穩態溫差 `T_core - T_skin = P × R_cs` 僅 `13–23°C`。因此在 `T_skin` 剛升到 `40–44°C` 觸發機身軟降頻並壓低功耗後，`T_core` 最多僅 `55–68°C`，不會觸及 `76–80°C` 裸晶軟降頻線。');
-lines.push('  2. **SOCPK 校準下修功耗後溫升更真實但更柔和**：`Tensor G5`（14.28W → 8.66W）與 `8s Gen 3`（10.95W → 7.42W）修正掉原先虛高的峰值後，30 秒內的均熱板溫升速率自然更貼近真實手機。');
-lines.push('- **A20 Pro 與 `Balanced` 高分區擁擠的原因**：');
-lines.push('  1. A20 Pro 具極高單核 IPC (`1.38`) 與低 `R_cs` (`2.1 K/W`)，加上 `heavy`/`extreme` 前景負載量級是針對三顆共用，使 `Pixel*`、`Balanced`、`Clutch*` 在 A20 Pro 上皆可接近零掉幀且不降頻，只剩省電 1–2 分之差。');
-lines.push('  2. `Balanced` 在 Phase 1 已具備不錯的 `ewmaUtil` 比例調頻與熱微修剪，接近風格策略的水準。');
-lines.push('- **拉開高分區鑑別度的調整建議（暫未套用、不寫死硬性鎖分）**：');
-lines.push('  1. **區分「雙層／旗艦」與「中階」負載，或提高 `extreme` 壓測幅度**：使 `Balanced` 與優化策略在高負載瞬態與熱平衡處產生更明顯差距（例如增加脈衝尖峰與週期性突發併發，檢驗預測速度而非單靠平均 `ewmaUtil`）。');
-lines.push('  2. **適度調大 `R_cs`（或新增局部熱點節點／調整 `T_core` 軟降頻線）**：若希望在 30 秒內同時觀察到 `T_core` 先觸發的瞬態熱降頻，可將 `R_cs` 提高約 1.4×–1.8× 反映 SoC Die 熱點局部熱阻。');
-lines.push('  3. **收緊省電評分斜率與 `PowerSave` 流暢阻尼膝點**：若希望 `PowerSave` 總分進一步壓在 40 以下（特別是在 A20 Pro），可微調 `tauFluency`（如 `0.55 → 0.65`）並拉大 `energyScore01` 指數斜率。');
+lines.push(`- **\`Performance\` 在 \`heavy\`/\`extreme\` 峰值（調高 \`R_cs\` + 脈衝波後）**：裸晶最高 \`${maxCorePerf.toFixed(1)}°C\`、局部均熱板 \`T_skin\` 最高 \`${maxSkinPerf.toFixed(1)}°C\`、最大降頻佔比 \`${(maxThrotPerf * 100).toFixed(1)}%\`。`);
+lines.push('- **為何同一調度器在 `Apple A20 Pro` 的總分目前低於 `Snapdragon 8s Gen 3`？**');
+lines.push('  - 關鍵主因是 **`effEnergyWork`（省電維度）的跨晶片理論基準偏誤**，而非 A20 Pro 散熱或流暢較差（A20 Pro 在 `Pixel*`/`Balanced`/`Clutch*` 幾乎滿分流暢與溫控）。');
+lines.push('  - `A20 Pro` 的 E 核最低 OPP 動態單位能耗僅 `0.116 mJ/wu`，而 P 核滿載為 `0.776 mJ/wu`（**高低落差高達 6.7×**）；相較之下 `8s Gen 3` 為 `0.260` vs `0.613 mJ/wu`（僅 **2.4×**），`Tensor G5` 為 `0.197` vs `0.585 mJ/wu`（**3.0×**）。');
+lines.push('  - 由於 `computeSoCIdealEnergyMj` 以單一最低動態值作為理想參考，當同一負載被派上 A20 Pro 的 P 核時，`energyRatio` 會被拉高至 2–3×，使 A20 Pro 省電分比 `8s Gen 3` 低約 4–6 分（即使其實際中負載平均功耗更低）。這也驗證了 Phase 2 跨 SoC 比較必須區分「硬體絕對能力」與「相對該晶片基準之調度品質」。');
 lines.push('- **Fontsource 子集查證註記**：`@fontsource-variable/google-sans-flex` 與 `@fontsource-variable/stix-two-text` 無獨立 `latin` CSS 入口（僅 `wght.css`），故維持現狀並交由瀏覽器依 `unicode-range` 按需下載；`intel-one-mono` 已僅匯入 `latin-400.css` 與 `latin-500.css`。');
 lines.push('');
 

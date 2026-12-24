@@ -73,9 +73,9 @@ export const snapdragon8sGen3: SoCProfile = {
   },
   thermal: {
     tEnvDefaultC: 25,
-    cCoreJPerK: 1.35,
-    cSkinJPerK: 5.2,
-    rCoreToSkinKPerW: 2.7,
+    cCoreJPerK: 1.05,
+    cSkinJPerK: 4.9,
+    rCoreToSkinKPerW: 5.2,
     rSkinToEnvNomKPerW: 3.45,
     leakageBetaPerK: 0.033,
     tCoreSoftThrottleC: 77,
@@ -99,7 +99,7 @@ export const snapdragon8sGen3: SoCProfile = {
       sourceUrl: 'https://www.socpk.com',
       verifiedAt: VERIFIED_DATE,
       confidence: 'medium',
-      approximationNote: '全核滿載 25°C 總功耗依 SOCPK 7.73W 峰點去底噪校準至 ~7.38W（原推估 10.95W 下修約 33%）；單叢集 OPP 分拆與電壓階梯仍屬工程近似（原圖未 commit 進 repo）。',
+      approximationNote: '公式 P_cpu = η_pmic × (P_board - P_platform)，本模型取 η_pmic = 1.0 作為保守上界（未扣 VRM 轉換損耗），全核滿載 25°C 校準至 7.42W（若改採 η_pmic = 0.88，則等效峰值約 6.49W）。單叢集 OPP 分拆與電壓階梯仍屬工程近似（原圖未 commit 進 repo）。',
     },
     {
       field: 'clusters.*.ipcFactor / migrationCostUs / dvfsTransitionUs',
@@ -113,7 +113,7 @@ export const snapdragon8sGen3: SoCProfile = {
       source: '二階 RC 集總等效熱網路推估（局部均熱板／中框熱容假設）',
       verifiedAt: VERIFIED_DATE,
       confidence: 'low',
-      approximationNote: 'C_skin (5.2 J/K) 代表局部均熱板與中框之等效熱容（非整機穩態熱容），確保 30 秒 heavy/extreme 負載可觀測 T_skin 爬升與軟降頻轉折。',
+      approximationNote: 'C_skin (4.9 J/K) 代表局部均熱板與中框之等效熱容（非整機穩態熱容）；R_cs 調高至 5.2 K/W（約 1.93×）與 C_core = 1.05 J/K 以反映裸晶局部熱點，確保 30 秒 heavy/extreme 脈衝尖峰下 T_core 與 T_skin 皆可觸發軟降頻轉折。',
     },
   ],
 };

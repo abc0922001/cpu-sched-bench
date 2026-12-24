@@ -56,10 +56,10 @@ export const appleA20Pro: SoCProfile = {
   },
   thermal: {
     tEnvDefaultC: 25,
-    cCoreJPerK: 1.55,
-    cSkinJPerK: 6.4,
-    rCoreToSkinKPerW: 2.1,
-    rSkinToEnvNomKPerW: 3.1,
+    cCoreJPerK: 1.15,
+    cSkinJPerK: 5.8,
+    rCoreToSkinKPerW: 4.3,
+    rSkinToEnvNomKPerW: 2.85,
     leakageBetaPerK: 0.03,
     tCoreSoftThrottleC: 80,
     tCoreHardThrottleC: 97,
@@ -82,7 +82,7 @@ export const appleA20Pro: SoCProfile = {
       sourceUrl: 'https://www.socpk.com',
       verifiedAt: VERIFIED_DATE,
       confidence: 'low',
-      approximationNote: 'SOCPK 僅有 3 個離散測點且未公開完整 DVFS 曲線，中段 OPP 階梯為內插推估，全核滿載 25°C 約 13.25W 對齊 13.50W 峰點（原圖未 commit 進 repo）。維持 low 信心以誠實反映資料稀疏。',
+      approximationNote: '公式 P_cpu = η_pmic × (P_board - P_platform)，本模型取 η_pmic = 1.0 作為保守上界（未扣 VRM 轉換損耗），全核滿載 25°C 約 13.24W 對齊 13.50W 峰點（若改採 η_pmic = 0.88，等效峰值約 11.62W）。SOCPK 僅有 3 個離散測點，維持 low 信心以誠實反映資料稀疏（原圖未 commit 進 repo）。',
     },
     {
       field: 'clusters.*.ipcFactor / migrationCostUs / dvfsTransitionUs',
@@ -96,7 +96,7 @@ export const appleA20Pro: SoCProfile = {
       source: '二階 RC 集總等效熱網路推估（WMCM 直觸擴大均熱板）',
       verifiedAt: VERIFIED_DATE,
       confidence: 'low',
-      approximationNote: '相較其他兩顆給予較低 R_cs (2.1 K/W) 與較高局部均熱板 C_skin (6.4 J/K)，代表局部均熱板與中框熱容（非整機穩態熱容），確保 30 秒 heavy/extreme 下仍可觀測熱動態。',
+      approximationNote: '反映 WMCM 直觸擴大均熱板：給予較低 R_sa_nom (2.85 K/W) 與較大局部均熱板 C_skin (5.8 J/K)；R_cs 調高至 4.3 K/W（約 2.05×）與 C_core = 1.15 J/K 反映高功率密度 P 核熱點，使 extreme 脈衝尖峰下 T_core 亦有機會跨過 80°C 軟降頻線。',
     },
   ],
 };

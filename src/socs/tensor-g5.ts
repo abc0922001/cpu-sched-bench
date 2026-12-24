@@ -76,9 +76,9 @@ export const googleTensorG5: SoCProfile = {
   },
   thermal: {
     tEnvDefaultC: 25,
-    cCoreJPerK: 1.25,
-    cSkinJPerK: 4.8,
-    rCoreToSkinKPerW: 2.9,
+    cCoreJPerK: 0.95,
+    cSkinJPerK: 4.5,
+    rCoreToSkinKPerW: 5.4,
     rSkinToEnvNomKPerW: 3.6,
     leakageBetaPerK: 0.032,
     tCoreSoftThrottleC: 76,
@@ -102,7 +102,7 @@ export const googleTensorG5: SoCProfile = {
       sourceUrl: 'https://www.socpk.com',
       verifiedAt: VERIFIED_DATE,
       confidence: 'medium',
-      approximationNote: '全核滿載 25°C 總功耗依 SOCPK 9.00W 峰點去底噪校準至 ~8.65W（原推估 14.28W 下修約 39%）；單叢集 OPP 分拆與電壓階梯仍屬工程近似（原圖未 commit 進 repo）。',
+      approximationNote: '公式 P_cpu = η_pmic × (P_board - P_platform)，本模型取 η_pmic = 1.0 作為保守上界（未扣 VRM 轉換損耗），全核滿載 25°C 校準至 8.66W（若改採 η_pmic = 0.88，則等效峰值約 7.61W）。單叢集 OPP 分拆與電壓階梯仍屬工程近似（原圖未 commit 進 repo）。',
     },
     {
       field: 'clusters.*.ipcFactor / migrationCostUs / dvfsTransitionUs',
@@ -116,7 +116,7 @@ export const googleTensorG5: SoCProfile = {
       source: '二階 RC 集總等效熱網路推估（局部均熱板／中框熱容假設）',
       verifiedAt: VERIFIED_DATE,
       confidence: 'low',
-      approximationNote: 'C_skin (4.8 J/K) 代表局部均熱板與鄰近中框之等效熱容（非整支手機長時間穩態熱容），確保 30 秒 heavy/extreme 負載能觀測到 T_skin 爬升與軟降頻轉折。',
+      approximationNote: 'C_skin (4.5 J/K) 代表局部均熱板與鄰近中框之等效熱容（非整支手機長時間穩態熱容）；R_cs 調高至 5.4 K/W（約 1.86×）與 C_core = 0.95 J/K 以反映裸晶局部熱點，確保 30 秒 heavy/extreme 脈衝尖峰下 T_core 與 T_skin 皆可觸發軟降頻轉折。',
     },
   ],
 };
