@@ -49,24 +49,40 @@ export function computeJankDensity(frames: readonly FrameRecord[]): {
 }
 
 /**
- * 計算相鄰幀耗時差值的中位絕對偏差 MAD(Δft)，衡量未掉幀時的節奏抖動。
+ * 僅在「相鄰兩幀皆未掉幀 (droppedFrames === 0)」的幀對上計算 MAD(Δft)，
+ * 並同步回傳有效幀對覆蓋率 coverageRatio = okPairCount / totalPairCount，
+ * 供評分引擎相乘防刷分（避免靠大量掉幀使未掉幀集合變空或極小而洗出滿分）。
  */
 export function computeFramePacingMadMs(frames: readonly FrameRecord[]): {
   pacingMadMs: number;
   pairCount: number;
+  okPairCount: number;
+  coverageRatio: number;
 } {
   if (frames.length < 2) {
-    return { pacingMadMs: 0, pairCount: 0 };
+    return { pacingMadMs: 0, pairCount: 0, okPairCount: 0, coverageRatio: 0 };
   }
-  const deltas: number[] = [];
+  const totalPairCount = frames.length - 1;
+  const okDeltas: number[] = [];
   for (let i = 1; i < frames.length; i += 1) {
-    deltas.push(Math.abs(frames[i]!.frameTimeMs - frames[i - 1]!.frameTimeMs));
+    const prev = frames[i - 1]!;
+    const cur = frames[i]!;
+    if (prev.droppedFrames === 0 && cur.droppedFrames === 0) {
+      okDeltas.push(Math.abs(cur.frameTimeMs - prev.frameTimeMs));
+    }
   }
-  const med = median(deltas);
-  const absDevs = deltas.map((d) => Math.abs(d - med));
+  const okPairCount = okDeltas.length;
+  const coverageRatio = okPairCount / totalPairCount;
+  if (okPairCount === 0) {
+    return { pacingMadMs: 0, pairCount: totalPairCount, okPairCount: 0, coverageRatio: 0 };
+  }
+  const med = median(okDeltas);
+  const absDevs = okDeltas.map((d) => Math.abs(d - med));
   // 結合中位跳動量與其 MAD，避免「每幀穩定劇烈跳動 (交替 4/8ms)」得到 0 誤差
   return {
     pacingMadMs: med * 0.65 + median(absDevs) * 0.35,
-    pairCount: deltas.length,
+    pairCount: totalPairCount,
+    okPairCount,
+    coverageRatio,
   };
 }

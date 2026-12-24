@@ -91,6 +91,11 @@ export class SimulationEngine {
   private thermalExcursionRaw = 0;
   private throttleDeficitSum = 0;
   private throttleTicks = 0;
+  private severeThrottleTicks = 0;
+  private prevThermalCapRatio = 1;
+  private prevWasThrottled = false;
+  private throttleSlewSum = 0;
+  private throttleToggleCount = 0;
   private idleHighFreqWasteSum = 0;
   private burstLatenciesMs: number[] = [];
   private bgCompletedWorkUnits = 0;
@@ -572,9 +577,19 @@ export class SimulationEngine {
 
     const deficit = 1 - thermalObs.thermalCapRatio;
     this.throttleDeficitSum += deficit * dtMs;
+    const isThrottled = thermalObs.thermalCapRatio < 0.995;
     if (thermalObs.thermalCapRatio < 0.999) {
       this.throttleTicks += 1;
     }
+    if (thermalObs.thermalCapRatio < 0.72) {
+      this.severeThrottleTicks += 1;
+    }
+    this.throttleSlewSum += Math.abs(thermalObs.thermalCapRatio - this.prevThermalCapRatio);
+    if (isThrottled !== this.prevWasThrottled) {
+      this.throttleToggleCount += 1;
+      this.prevWasThrottled = isThrottled;
+    }
+    this.prevThermalCapRatio = thermalObs.thermalCapRatio;
 
     const avgUtil = totalActiveUtil / Math.max(1, this.cores.length);
     const highFreqRatio = highFreqCoreCount / Math.max(1, this.cores.length);
@@ -622,6 +637,9 @@ export class SimulationEngine {
       thermalExcursionScoreRaw: this.thermalExcursionRaw / dur,
       throttleDeficitAvg: this.throttleDeficitSum / dur,
       throttleTicksRatio: this.throttleTicks / ticks,
+      severeThrottleTicksRatio: this.severeThrottleTicks / ticks,
+      throttleSlewPerSec: this.throttleSlewSum / Math.max(0.001, dur / 1000),
+      throttleToggleCount: this.throttleToggleCount,
       idleHighFreqWasteRatio: this.idleHighFreqWasteSum / dur,
       burstLatenciesMs: [...this.burstLatenciesMs],
       bgCompletedWorkUnits: this.bgCompletedWorkUnits,

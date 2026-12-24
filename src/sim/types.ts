@@ -264,6 +264,9 @@ export interface RawSimMetrics {
   thermalExcursionScoreRaw: number; // 溫升越界積分正規化量
   throttleDeficitAvg: number; // mean(1 - thermalCapRatio)
   throttleTicksRatio: number; // thermalCapRatio < 0.999 的比例
+  severeThrottleTicksRatio: number; // 逼近硬上限重度降頻佔比 (thermalCapRatio < 0.72)
+  throttleSlewPerSec: number; // 降頻比例變化斜率總和 / 秒 (|Δcap|/s)
+  throttleToggleCount: number; // 進入/脫離降頻門檻的切換次數
   idleHighFreqWasteRatio: number; // 低負載仍維持高頻的時間占比
   burstLatenciesMs: number[]; // 非幀互動突發完成延遲
   bgCompletedWorkUnits: number;
@@ -295,13 +298,15 @@ export interface ScoreBreakdown {
   totalOptionB: number; // 0..100.0（校準對照用）
   dropRate: number; // 掉幀比例 0..1
   jankDensity: number; // 加權掉幀密度 J
-  pacingMadMs: number; // 相鄰幀差值中位絕對偏差 (ms)
+  pacingMadMs: number; // 未掉幀相鄰幀對之 MAD(Δft) (ms)
+  pacingCoverageRatio: number; // 未掉幀相鄰幀對覆蓋率 (okPairs / totalPairs)
   p95FrameMs: number;
   p99FrameMs: number;
   maxFrameMs: number;
   maxStreak: number;
   energyPerWorkMj: number;
   burstP90Ms: number;
+  burstRatio: number; // 相對該 SoC 理論單核基準完成時間倍率
   bgThroughputRatio: number;
   isOfficialEligible: boolean;
   sampleCounts: {

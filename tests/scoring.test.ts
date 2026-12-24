@@ -3,10 +3,12 @@ import {
   SCORE_WEIGHTS,
   computeCrossScenarioAggregate,
   computeSoCBreferenceEnergyPerWorkMj,
+  computeSoCRefBurstMs,
   dampRatio,
   scoreSimulation,
 } from '../src/scoring/formula';
 import type { RawSimMetrics } from '../src/sim/types';
+import { appleA20Pro } from '../src/socs/apple-a20-pro';
 import { googleTensorG5 } from '../src/socs/tensor-g5';
 
 function makeBaseMetrics(overrides: Partial<RawSimMetrics> = {}): RawSimMetrics {
@@ -33,6 +35,9 @@ function makeBaseMetrics(overrides: Partial<RawSimMetrics> = {}): RawSimMetrics 
     thermalExcursionScoreRaw: 0,
     throttleDeficitAvg: 0,
     throttleTicksRatio: 0,
+    severeThrottleTicksRatio: 0,
+    throttleSlewPerSec: 0,
+    throttleToggleCount: 0,
     idleHighFreqWasteRatio: 0,
     burstLatenciesMs: [8, 9, 10, 12],
     bgCompletedWorkUnits: 1000,
@@ -81,6 +86,9 @@ describe('100-point deduplicated scoring engine', () => {
         })),
         thermalExcursionScoreRaw: 0.45,
         throttleDeficitAvg: 0.15,
+        severeThrottleTicksRatio: 0.25,
+        throttleSlewPerSec: 0.08,
+        throttleToggleCount: 4,
         totalEnergyMj: 24000,
         isOfficialEligible: false,
         touchedExtremeCooling: true,
@@ -113,6 +121,59 @@ describe('100-point deduplicated scoring engine', () => {
     const ref = computeSoCBreferenceEnergyPerWorkMj(googleTensorG5);
     expect(ref).toBeGreaterThanOrEqual(0.05);
     expect(ref).toBeLessThanOrEqual(2.0);
+  });
+
+  it('prevents gaming S_pacing via massive frame drops (multiplies by non-dropped pair coverage)', () => {
+    // 情境 A：100% 全部掉幀（okPairCount = 0），必須得 0.0，不得透過空集合權重重分配洗分
+    const allDropped = scoreSimulation(
+      makeBaseMetrics({
+        frames: Array.from({ length: 100 }, (_, i) => ({
+          frameId: i + 1,
+          arrivalMs: i * 8.333,
+          finishMs: i * 8.333 + 12.0,
+          frameTimeMs: 12.0,
+          droppedFrames: 1,
+          streak: i + 1,
+          status: 'drop1' as const,
+        })),
+      }),
+      googleTensorG5,
+      'medium',
+    );
+    expect(allDropped.pacingCoverageRatio).toBe(0);
+    expect(allDropped.fluencyPacing).toBe(0);
+    expect(allDropped.fluency).toBeLessThan(1.0);
+
+    // 情境 B：90% 掉幀，僅留極少數極平整未掉幀區段（5.0ms 零抖動），分數應受覆蓋率嚴格壓低
+    const mostlyDropped = scoreSimulation(
+      makeBaseMetrics({
+        frames: Array.from({ length: 100 }, (_, i) => ({
+          frameId: i + 1,
+          arrivalMs: i * 8.333,
+          finishMs: i * 8.333 + (i < 10 ? 5.0 : 12.0),
+          frameTimeMs: i < 10 ? 5.0 : 12.0,
+          droppedFrames: i < 10 ? 0 : 1,
+          streak: i < 10 ? 0 : i - 9,
+          status: i < 10 ? ('ok' as const) : ('drop1' as const),
+        })),
+      }),
+      googleTensorG5,
+      'medium',
+    );
+    expect(mostlyDropped.pacingCoverageRatio).toBeCloseTo(9 / 99, 4);
+    expect(mostlyDropped.fluencyPacing).toBeLessThanOrEqual(1.0);
+  });
+
+  it('normalizes S_burst_lat against each SoC peak single-core baseline', () => {
+    const refTensor = computeSoCRefBurstMs(googleTensorG5, 'medium');
+    const refA20 = computeSoCRefBurstMs(appleA20Pro, 'medium');
+    expect(refA20).toBeLessThan(refTensor);
+
+    // 相同絕對 10ms 延遲下，單核更強的 A20 Pro 倍率更高、分數應略低於 Tensor G5
+    const sTensor = scoreSimulation(makeBaseMetrics({ burstLatenciesMs: [10] }), googleTensorG5, 'medium');
+    const sA20 = scoreSimulation(makeBaseMetrics({ burstLatenciesMs: [10] }), appleA20Pro, 'medium');
+    expect(sA20.burstRatio).toBeGreaterThan(sTensor.burstRatio);
+    expect(sA20.speedBurstLatency).toBeLessThanOrEqual(sTensor.speedBurstLatency);
   });
 
   it('applies smooth damping only in cross-scenario aggregate and gives Speed no veto', () => {

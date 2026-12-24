@@ -126,8 +126,31 @@ function combineWeightedSubScores(
   return dimensionMax * (weightedVal / activeWeightSum);
 }
 
+/** 各負載等級典型非幀互動突發工作量（供 S_burst_lat 相對 SoC 基準完成時間正規化） */
+export const TYPICAL_BURST_WORK_UNITS: Readonly<Record<WorkloadTier, number>> = {
+  light: 10,
+  medium: 17,
+  heavy: 22,
+  extreme: 28,
+};
+
+/**
+ * 計算該 SoC 單一最高效能核心在最高 OPP 下完成典型互動突發的理論基準時間 (ms)。
+ */
+export function computeSoCRefBurstMs(soc: SoCProfile, tier: WorkloadTier): number {
+  let maxRatePerMs = 0;
+  for (const cl of soc.clusters) {
+    const maxOpp = cl.opps[cl.opps.length - 1]!;
+    const rate = (maxOpp.freqMhz / 1000) * cl.ipcFactor;
+    if (rate > maxRatePerMs) maxRatePerMs = rate;
+  }
+  const work = TYPICAL_BURST_WORK_UNITS[tier];
+  return work / Math.max(0.5, maxRatePerMs);
+}
+
 /**
  * 單場景 100 分制去重評分（不套用跨場景阻尼，保留單一極限場景區分度）。
+ * 正式採用方案 A；方案 B 保留作為對照欄位。
  */
 export function scoreSimulation(
   metrics: RawSimMetrics,
@@ -136,16 +159,18 @@ export function scoreSimulation(
 ): ScoreBreakdown {
   const sortedFrames = metrics.frames.map((f) => f.frameTimeMs).sort((a, b) => a - b);
   const { jankDensity, dropRate, maxStreak } = computeJankDensity(metrics.frames);
-  const { pacingMadMs, pairCount } = computeFramePacingMadMs(metrics.frames);
+  const { pacingMadMs, pairCount, coverageRatio } = computeFramePacingMadMs(metrics.frames);
 
   // 1. 流暢 Fluency (35.0 = 25.0 + 10.0)
   const jankScoreA01 = computeJankScoreOptionA(jankDensity, tier) / SCORE_WEIGHTS.fluencyJank;
   const jankScoreB01 = computeJankScoreOptionB(jankDensity) / SCORE_WEIGHTS.fluencyJank;
-  // MAD(Δft) <= 0.35ms 接近滿分，> 3.0ms 明顯扣分
-  const pacingScore01 = Math.exp(-Math.pow(Math.max(0, pacingMadMs - 0.15) / 2.1, 1.25));
+  // 僅於未掉幀幀對計算 MAD(Δft)，並乘上有效幀對覆蓋率防刷分
+  const rawPacing01 = Math.exp(-Math.pow(Math.max(0, pacingMadMs - 0.15) / 2.1, 1.25));
+  const pacingScore01 = rawPacing01 * coverageRatio;
 
   const fluency = combineWeightedSubScores(SCORE_WEIGHTS.fluency, [
     { score01: jankScoreA01, weight: SCORE_WEIGHTS.fluencyJank, hasSample: metrics.frames.length > 0 },
+    // hasSample 使用 total pairCount（而非 okPairCount），確保 100% 掉幀時得 0 分而非重分配拿滿分
     { score01: pacingScore01, weight: SCORE_WEIGHTS.fluencyPacing, hasSample: pairCount > 0 },
   ]);
   const fluencyOptionB = combineWeightedSubScores(SCORE_WEIGHTS.fluency, [
@@ -154,8 +179,15 @@ export function scoreSimulation(
   ]);
 
   // 2. 溫控 Thermal (30.0 = 18.0 + 12.0)
+  // S_excursion：持續高溫越界積分；S_throttle：重度降頻佔比 (<0.72) 與降頻震盪／斜率（與前者去重）
   const excursion01 = Math.exp(-Math.pow(Math.max(0, metrics.thermalExcursionScoreRaw) / 0.55, 1.25));
-  const throttle01 = Math.exp(-Math.pow(Math.max(0, metrics.throttleDeficitAvg) / 0.22, 1.15));
+  const slewNorm = Math.min(2, Math.max(0, metrics.throttleSlewPerSec) / 0.12);
+  const toggleNorm = Math.min(2, Math.max(0, metrics.throttleToggleCount) / 8);
+  const throttleInstability =
+    Math.max(0, metrics.severeThrottleTicksRatio) * 1.4 +
+    slewNorm * 0.35 +
+    toggleNorm * 0.25;
+  const throttle01 = Math.exp(-Math.pow(throttleInstability / 0.35, 1.15));
   const thermal = combineWeightedSubScores(SCORE_WEIGHTS.thermal, [
     { score01: excursion01, weight: SCORE_WEIGHTS.thermalExcursion, hasSample: true },
     { score01: throttle01, weight: SCORE_WEIGHTS.thermalThrottle, hasSample: true },
@@ -185,10 +217,12 @@ export function scoreSimulation(
     { score01: idleWasteScore01, weight: SCORE_WEIGHTS.efficiencyIdleWaste, hasSample: true },
   ]);
 
-  // 4. 速度 Speed (15.0 = 9.0 + 6.0) — 完全獨立於前台幀時間
+  // 4. 速度 Speed (15.0 = 9.0 + 6.0) — 相對該 SoC 理論單核基準完成時間正規化，且不含前台幀時間
   const sortedBursts = [...metrics.burstLatenciesMs].sort((a, b) => a - b);
   const burstP90Ms = quantile(sortedBursts, 0.9);
-  const burstScore01 = Math.exp(-Math.pow(Math.max(0, burstP90Ms - 6) / 28, 1.15));
+  const refBurstMs = computeSoCRefBurstMs(soc, tier);
+  const burstRatio = sortedBursts.length > 0 ? burstP90Ms / Math.max(0.5, refBurstMs) : 0;
+  const burstScore01 = Math.exp(-Math.pow(Math.max(0, burstRatio - 1.15) / 2.2, 1.15));
 
   const bgThroughputRatio =
     metrics.bgTargetWorkUnits > 0
@@ -234,12 +268,14 @@ export function scoreSimulation(
     dropRate,
     jankDensity,
     pacingMadMs,
+    pacingCoverageRatio: coverageRatio,
     p95FrameMs: quantile(sortedFrames, 0.95),
     p99FrameMs: quantile(sortedFrames, 0.99),
     maxFrameMs: sortedFrames.length > 0 ? sortedFrames[sortedFrames.length - 1]! : 0,
     maxStreak,
     energyPerWorkMj: actualEnergyPerWork,
     burstP90Ms,
+    burstRatio,
     bgThroughputRatio,
     isOfficialEligible: metrics.isOfficialEligible,
     sampleCounts: {

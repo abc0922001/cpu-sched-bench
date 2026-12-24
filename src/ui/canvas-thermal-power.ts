@@ -67,7 +67,29 @@ export function drawThermalPowerChart(
     ctx.fillText(`${(mw / 1000).toFixed(1)}W`, width - padR + 6, y);
   }
 
-  // 軟降頻門檻線
+  // 軟降頻門檻參考線（繪製於背景，標籤移至獨立底色襯底框避免與 P_total 折線重疊）
+  const drawThresholdTag = (y: number, text: string, accent: string): void => {
+    ctx.font = '10.5px "Intel One Mono", monospace';
+    const textW = ctx.measureText(text).width;
+    const tagW = textW + 12;
+    const tagH = 16;
+    const tagX = width - padR - tagW - 4;
+    const tagY = Math.max(padT + 2, Math.min(padT + plotH - tagH - 2, y - tagH - 2));
+    ctx.fillStyle = pal.bgElevated;
+    ctx.globalAlpha = 0.94;
+    ctx.fillRect(tagX, tagY, tagW, tagH);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = pal.hairlineDeco;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(tagX, tagY, tagW, tagH);
+    ctx.fillStyle = accent;
+    ctx.fillRect(tagX, tagY, 3, tagH);
+    ctx.fillStyle = pal.textPrimary;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, tagX + 7, tagY + tagH / 2 + 0.5);
+  };
+
   ctx.setLineDash([2, 3]);
   ctx.strokeStyle = pal.textSecondary;
   const yCoreSoft = yTemp(soc.thermal.tCoreSoftThrottleC);
@@ -82,14 +104,11 @@ export function drawThermalPowerChart(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.fillStyle = pal.textSecondary;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'bottom';
-  ctx.fillText(`Core 軟降頻 ${soc.thermal.tCoreSoftThrottleC}°C`, padL + 4, yCoreSoft - 2);
-  ctx.fillText(`Skin 軟降頻 ${soc.thermal.tSkinSoftThrottleC}°C`, padL + 4, ySkinSoft - 2);
-
   if (history.length < 2) {
+    drawThresholdTag(yCoreSoft, `Core 軟降頻 ${soc.thermal.tCoreSoftThrottleC}°C`, pal.stateJank);
+    drawThresholdTag(ySkinSoft, `Skin 軟降頻 ${soc.thermal.tSkinSoftThrottleC}°C`, pal.stateDrop);
     ctx.fillStyle = pal.textSecondary;
+    ctx.font = '11px "Intel One Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('等待熱力學與功耗樣本…', padL + plotW / 2, padT + plotH / 2);
@@ -149,6 +168,10 @@ export function drawThermalPowerChart(
     else ctx.lineTo(x, y);
   });
   ctx.stroke();
+
+  // 標籤最後繪製於最上層（含不透明襯底），絕不與 P_total / 溫度曲線重疊難以辨識
+  drawThresholdTag(yCoreSoft, `Core 軟降頻 ${soc.thermal.tCoreSoftThrottleC}°C`, pal.stateJank);
+  drawThresholdTag(ySkinSoft, `Skin 軟降頻 ${soc.thermal.tSkinSoftThrottleC}°C`, pal.stateDrop);
 
   // X 軸時間
   ctx.fillStyle = pal.textSecondary;
