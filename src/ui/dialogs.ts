@@ -5,7 +5,13 @@ function escapeHtml(text: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function safeExternalUrl(url: string | undefined): string | null {
+  if (!url) return null;
+  return /^https?:\/\//i.test(url) ? url : null;
 }
 
 function confidenceBadge(level: 'high' | 'medium' | 'low'): string {
@@ -43,8 +49,8 @@ export function renderSoCDetailContent(soc: SoCProfile): string {
           <th scope="row"><code>${escapeHtml(p.field)}</code></th>
           <td data-label="信心等級">${confidenceBadge(p.confidence)}</td>
           <td data-label="來源">${
-            p.sourceUrl
-              ? `<a href="${escapeHtml(p.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.source)}</a>`
+            safeExternalUrl(p.sourceUrl)
+              ? `<a href="${escapeHtml(p.sourceUrl!)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.source)}</a>`
               : escapeHtml(p.source)
           }</td>
           <td class="num-cell" data-label="查證日期">${escapeHtml(p.verifiedAt)}</td>

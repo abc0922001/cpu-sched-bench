@@ -39,9 +39,12 @@ import { drawThermalPowerChart, type ThermalPowerPoint } from './ui/canvas-therm
 import { renderSoCDetailContent } from './ui/dialogs';
 import {
   exportLeaderboardJson,
+  filterLeaderboardEntries,
+  isStrictOfficialLeaderboardEntry,
   loadLeaderboard,
   parseImportedLeaderboardJson,
   saveLeaderboard,
+  type LeaderboardFilter,
 } from './ui/leaderboard';
 import { renderScoreTableBody } from './ui/score-panel';
 import {
@@ -140,6 +143,7 @@ interface AppState {
   crossSocRows: CrossSoCScoreComparison[];
   promptTemplate: 'general' | 'single';
   leaderboard: LeaderboardEntry[];
+  leaderboardFilter: LeaderboardFilter;
   lastSandboxResult: SandboxEvalResult | null;
 }
 
@@ -177,6 +181,7 @@ const state: AppState = {
   crossSocRows: [],
   promptTemplate: 'general',
   leaderboard: loadLeaderboard(),
+  leaderboardFilter: 'official',
   lastSandboxResult: null,
 };
 
@@ -190,7 +195,8 @@ function escapeHtmlAttr(text: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 const seedOptionsHtml = (suiteType: SuiteType): string => {
@@ -557,6 +563,14 @@ appRoot.innerHTML = `
         <div class="panel-header">
           <h2 id="leaderboard-title">本機排行榜（localStorage · JSON 匯出／匯入）</h2>
           <div class="btn-group">
+            <label class="inline-field" for="lb-filter-select">
+              <span class="panel-meta">檢視分區</span>
+              <select id="lb-filter-select">
+                <option value="official" selected>僅正式榜（30s · official_hidden）</option>
+                <option value="preview">僅開發／10s 預覽</option>
+                <option value="all">全部（正式優先分區）</option>
+              </select>
+            </label>
             <button id="btn-lb-export" type="button" class="btn btn-sm">匯出 JSON</button>
             <label class="btn btn-sm" for="lb-import-input">匯入 JSON</label>
             <input id="lb-import-input" class="file-input-hidden" type="file" accept="application/json,.json" />
@@ -564,7 +578,7 @@ appRoot.innerHTML = `
           </div>
         </div>
         <div id="lb-status" class="panel-meta" aria-live="polite">
-          已儲存 ${state.leaderboard.length} 筆紀錄（完整記錄 simVersion、promptVersion、codeHash 與環境設定）。
+          已儲存 ${state.leaderboard.length} 筆紀錄（預設僅顯示 30s official_hidden / Blind / 50% 正式榜）。
         </div>
         <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="leaderboard-caption">
           <table class="data-table">
@@ -576,14 +590,14 @@ appRoot.innerHTML = `
                 <th scope="col" class="num-cell">總分</th>
                 <th scope="col" class="num-cell">Δ 基準</th>
                 <th scope="col" class="num-cell">流暢/溫控/省電/速度</th>
-                <th scope="col">套件 / 視角 / 散熱</th>
+                <th scope="col">套件 / 視角 / 散熱 / 時長</th>
                 <th scope="col">版本與雜湊</th>
                 <th scope="col">資格</th>
                 <th scope="col">操作</th>
               </tr>
             </thead>
             <tbody id="lb-tbody">
-              ${renderLeaderboardTableBody(state.leaderboard)}
+              ${renderLeaderboardTableBody(filterLeaderboardEntries(state.leaderboard, 'official'))}
             </tbody>
           </table>
         </div>
@@ -729,6 +743,7 @@ const btnRunPareto = document.getElementById('btn-run-pareto') as HTMLButtonElem
 const btnRunCrossSoc = document.getElementById('btn-run-cross-soc') as HTMLButtonElement;
 const crossSocTbody = document.getElementById('cross-soc-tbody') as HTMLTableSectionElement;
 
+const lbFilterSelect = document.getElementById('lb-filter-select') as HTMLSelectElement;
 const lbTbody = document.getElementById('lb-tbody') as HTMLTableSectionElement;
 const lbStatus = document.getElementById('lb-status') as HTMLElement;
 const btnLbExport = document.getElementById('btn-lb-export') as HTMLButtonElement;
@@ -854,16 +869,21 @@ function syncStaticMetadata(): void {
 }
 
 function renderLeaderboardUI(note?: string): void {
-  lbTbody.innerHTML = renderLeaderboardTableBody(state.leaderboard);
+  const visible = filterLeaderboardEntries(state.leaderboard, state.leaderboardFilter);
+  const officialCount = state.leaderboard.filter(isStrictOfficialLeaderboardEntry).length;
+  const previewCount = state.leaderboard.length - officialCount;
+  lbTbody.innerHTML = renderLeaderboardTableBody(visible);
   lbStatus.textContent =
     note ??
-    `已儲存 ${state.leaderboard.length} 筆紀錄（完整記錄 simVersion、promptVersion、codeHash 與環境設定）。`;
+    `正式榜 ${officialCount} 筆 / 開發與 10s 預覽 ${previewCount} 筆（目前顯示 ${visible.length} 筆）。`;
 }
 
 function pushLeaderboardEntry(entry: LeaderboardEntry): void {
-  state.leaderboard = [entry, ...state.leaderboard].sort((a, b) => b.totalScore - a.totalScore);
+  state.leaderboard = filterLeaderboardEntries([entry, ...state.leaderboard], 'all');
   saveLeaderboard(state.leaderboard);
-  renderLeaderboardUI(`已寫入「${entry.label}」（${entry.totalScore.toFixed(1)} 分），共 ${state.leaderboard.length} 筆。`);
+  const isOfficial = isStrictOfficialLeaderboardEntry(entry);
+  const bucketLabel = isOfficial ? '正式榜（30s）' : '開發／預覽分區';
+  renderLeaderboardUI(`已寫入「${entry.label}」（${entry.totalScore.toFixed(1)} 分）至${bucketLabel}。`);
 }
 
 function updateKpis(): void {
@@ -1176,6 +1196,7 @@ btnSaveScoreLb.addEventListener('click', () => {
     seedSet: first.seed,
     observationMode: first.observationMode,
     coolingStrength: first.coolingStrength,
+    durationMs: first.metrics.durationMs,
     simVersion: first.simVersion,
     promptVersion: PROMPT_VERSION,
     codeHash: 'builtin',
@@ -1189,7 +1210,12 @@ btnSaveScoreLb.addEventListener('click', () => {
       baselineRow !== undefined
         ? Math.round((agg.finalAggregate - baselineRow.baselineTotal) * 10) / 10
         : null,
-    isOfficialEligible: state.summaries.every((s) => s.score.isOfficialEligible),
+    isOfficialEligible:
+      state.suiteType === 'official_hidden' &&
+      first.observationMode === 'blind' &&
+      first.coolingStrength === 50 &&
+      Math.round(first.metrics.durationMs) === 30000 &&
+      state.summaries.every((s) => s.score.isOfficialEligible),
     timestamp: new Date().toISOString(),
   };
   pushLeaderboardEntry(entry);
@@ -1253,6 +1279,11 @@ btnRunCrossSoc.addEventListener('click', () => {
 });
 
 // 排行榜操作
+lbFilterSelect.addEventListener('change', () => {
+  state.leaderboardFilter = lbFilterSelect.value as LeaderboardFilter;
+  renderLeaderboardUI();
+});
+
 lbTbody.addEventListener('click', (e) => {
   const target = e.target as HTMLElement;
   const delBtn = target.closest<HTMLButtonElement>('button[data-delete-entry]');
@@ -1438,7 +1469,11 @@ btnSandboxSaveLb.addEventListener('click', () => {
   const customLabel = sandboxLabelInput.value.trim() || `沙盒策略 #${res.codeHash.slice(0, 6)}`;
   const baselineRow = state.crossSocRows.find((r) => r.socId === soc.id);
   const eligible =
-    res.durationMs === 30000 && res.summaries.every((s) => s.score.isOfficialEligible);
+    res.suiteType === 'official_hidden' &&
+    res.durationMs === 30000 &&
+    res.summaries[0]!.observationMode === 'blind' &&
+    res.summaries[0]!.coolingStrength === 50 &&
+    res.summaries.every((s) => s.score.isOfficialEligible);
   pushLeaderboardEntry({
     id: `sb-${Date.now()}-${res.codeHash.slice(0, 6)}`,
     label: customLabel,
@@ -1450,6 +1485,7 @@ btnSandboxSaveLb.addEventListener('click', () => {
     seedSet: res.seed,
     observationMode: res.summaries[0]!.observationMode,
     coolingStrength: res.summaries[0]!.coolingStrength,
+    durationMs: res.durationMs,
     simVersion: SIM_VERSION,
     promptVersion: PROMPT_VERSION,
     codeHash: res.codeHash,

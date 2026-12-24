@@ -33,11 +33,9 @@ export const pixelStyleScheduler: SchedulerPlugin = {
     const coresDesc = sortCoresByTierDesc(obs.cores);
     const midAndLittle = sortCoresByTierAsc(obs.cores).filter((c) => tierRank(c.tier) <= 2);
 
-    // 前景幀在熱餘量充裕時用 Prime/Mid；熱壓升高時集中於高能效中核穩定輸出
-    const frameCandidates =
-      headroom >= 0.42
-        ? coresDesc.filter((c) => c.tier !== 'little')
-        : coresDesc.filter((c) => c.tier === 'mid').concat(coresDesc.filter((c) => c.tier === 'prime'));
+    // 前景幀一律維持 Prime -> Big -> Mid 順序（不可在熱壓時跳過 big 叢集或把 120fps 幀降格至慢速 A720）；
+    // 熱餘量控管改交由背景核心上限（bgCoreLimit）與非幀降頻（thermalScale）處理，修正 8s Gen 4 / Dimensity 9400 跳水。
+    const frameCandidates = coresDesc.filter((c) => c.tier !== 'little');
     assignTasksPreservingAffinity(
       frameTasks,
       frameCandidates.length > 0 ? frameCandidates : coresDesc,

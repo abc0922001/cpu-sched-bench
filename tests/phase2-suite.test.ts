@@ -9,11 +9,14 @@ import {
 import { SimulationEngine } from '../src/sim/engine';
 import { PROMPT_VERSION, SIM_VERSION, type LeaderboardEntry } from '../src/sim/types';
 import { ALL_SOCS, validateSoCProfile } from '../src/socs/registry';
+import { renderLeaderboardTableBody } from '../src/ui/arena-phase2';
 import { computeParetoFrontier } from '../src/ui/canvas-pareto';
 import {
   exportLeaderboardJson,
+  filterLeaderboardEntries,
   parseImportedLeaderboardJson,
 } from '../src/ui/leaderboard';
+import { scoreSimulation } from '../src/scoring/formula';
 import { generateWorkload } from '../src/workloads/generator';
 import {
   OFFICIAL_HIDDEN_SEEDS,
@@ -152,10 +155,27 @@ describe('Phase 2 SoCs, schedulers, hidden seeds, prompt contract, comparator, a
     expect(frontier.map((p) => p.id)).toEqual(['c', 'a']);
   });
 
-  it('validates leaderboard JSON export/import and rejects malformed entries', () => {
-    const sample: LeaderboardEntry = {
-      id: 'lb-test-1',
-      label: 'Pixel* Reference',
+  it('prevents Pixel* from dropping big cores on 4-cluster / All-Big-Core SoCs under heat', () => {
+    const pixel = ALL_SCHEDULERS.find((s) => s.id === 'pixel-style')!;
+    for (const socId of ['snapdragon-8s-gen4', 'dimensity-9400']) {
+      const soc = ALL_SOCS.find((s) => s.id === socId)!;
+      const wl = generateWorkload({ tier: 'extreme', seed: 'dev-01', suiteType: 'dev' });
+      const eng = new SimulationEngine({
+        soc,
+        scheduler: pixel,
+        workload: wl,
+        observationMode: 'blind',
+        coolingStrength: 50,
+      });
+      const sc = scoreSimulation(eng.runToCompletion(), soc, 'extreme');
+      expect(sc.dropRate, `${socId} extreme dropRate`).toBeLessThan(0.03);
+    }
+  });
+
+  it('validates leaderboard separation, strict bounds, and escapes HTML injection payloads', () => {
+    const officialEntry: LeaderboardEntry = {
+      id: 'lb-official-1',
+      label: 'Pixel* Official',
       socId: 'tensor-g5',
       socName: 'Google Tensor G5',
       schedulerId: 'pixel-style',
@@ -164,6 +184,7 @@ describe('Phase 2 SoCs, schedulers, hidden seeds, prompt contract, comparator, a
       seedSet: OFFICIAL_HIDDEN_SEEDS[0]!,
       observationMode: 'blind',
       coolingStrength: 50,
+      durationMs: 30000,
       simVersion: SIM_VERSION,
       promptVersion: PROMPT_VERSION,
       codeHash: 'builtin',
@@ -178,19 +199,58 @@ describe('Phase 2 SoCs, schedulers, hidden seeds, prompt contract, comparator, a
       timestamp: '2026-12-25T00:00:00.000Z',
     };
 
-    const json = exportLeaderboardJson([sample]);
+    const smoke10sEntry: LeaderboardEntry = {
+      ...officialEntry,
+      id: 'lb-smoke-1',
+      label: 'Smoke <script>alert(1)</script> <iframe sandbox="allow-scripts"> \'quoted\'',
+      durationMs: 10000,
+      totalScore: 95.0,
+      isOfficialEligible: false,
+    };
+
+    // 預設正式榜不得混入 10s 煙霧成績，all 分區則正式榜排序優先
+    expect(filterLeaderboardEntries([smoke10sEntry, officialEntry], 'official').map((e) => e.id)).toEqual([
+      'lb-official-1',
+    ]);
+    expect(filterLeaderboardEntries([smoke10sEntry, officialEntry], 'preview').map((e) => e.id)).toEqual([
+      'lb-smoke-1',
+    ]);
+    expect(filterLeaderboardEntries([smoke10sEntry, officialEntry], 'all').map((e) => e.id)).toEqual([
+      'lb-official-1',
+      'lb-smoke-1',
+    ]);
+
+    // HTML 完整跳脫驗證（& < > " '）
+    const rendered = renderLeaderboardTableBody([smoke10sEntry]);
+    expect(rendered).not.toContain('<script>');
+    expect(rendered).not.toContain('<iframe');
+    expect(rendered).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(rendered).toContain('&lt;iframe sandbox=&quot;allow-scripts&quot;&gt;');
+    expect(rendered).toContain('&#39;quoted&#39;');
+
+    const json = exportLeaderboardJson([officialEntry]);
     const parsed = parseImportedLeaderboardJson(json);
     expect(parsed.ok).toBe(true);
     expect(parsed.entries.length).toBe(1);
     expect(parsed.rejectedCount).toBe(0);
 
     const mixed = JSON.stringify({
-      entries: [sample, { id: 'bad', totalScore: 'NaN' }, null],
+      entries: [
+        officialEntry,
+        smoke10sEntry,
+        { ...officialEntry, id: 'bad-score', totalScore: 150 },
+        { ...officialEntry, id: 'bad-flu', avgFluency: 40 },
+        { ...officialEntry, id: 'bad-dur', durationMs: 50 },
+        { ...officialEntry, id: 'bad-cool', coolingStrength: -5 },
+        { ...officialEntry, id: 'bad-len', label: 'x'.repeat(200) },
+        { id: 'bad', totalScore: 'NaN' },
+        null,
+      ],
     });
     const parsedMixed = parseImportedLeaderboardJson(mixed);
     expect(parsedMixed.ok).toBe(true);
-    expect(parsedMixed.entries.length).toBe(1);
-    expect(parsedMixed.rejectedCount).toBe(2);
+    expect(parsedMixed.entries.length).toBe(2);
+    expect(parsedMixed.rejectedCount).toBe(7);
 
     const broken = parseImportedLeaderboardJson('{not json');
     expect(broken.ok).toBe(false);

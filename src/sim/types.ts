@@ -354,6 +354,7 @@ export interface LeaderboardEntry {
   readonly seedSet: string;
   readonly observationMode: ObservationMode;
   readonly coolingStrength: number;
+  readonly durationMs: number;
   readonly simVersion: string;
   readonly promptVersion: string;
   readonly codeHash: string;

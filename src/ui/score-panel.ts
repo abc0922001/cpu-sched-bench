@@ -1,5 +1,6 @@
 import { computeCrossScenarioAggregate } from '../scoring/formula';
 import type { BenchmarkRunSummary } from '../sim/types';
+import { escapeHtml } from './arena-phase2';
 
 function eligibilityBadge(eligible: boolean): string {
   return eligible
@@ -23,7 +24,7 @@ export function renderScoreTableBody(
       const sc = s.score;
       return `
         <tr>
-          <th scope="row">${s.workloadTier.toUpperCase()} <span class="mono">(${s.seed})</span></th>
+          <th scope="row">${escapeHtml(s.workloadTier.toUpperCase())} <span class="mono">(${escapeHtml(s.seed)})</span></th>
           <td class="num-cell" data-label="總分">${sc.total.toFixed(1)}</td>
           <td class="num-cell" data-label="流暢 /35">${sc.fluency.toFixed(1)}</td>
           <td class="num-cell" data-label="溫控 /30">${sc.thermal.toFixed(1)}</td>

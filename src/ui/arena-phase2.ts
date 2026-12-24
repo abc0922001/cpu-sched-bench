@@ -2,12 +2,15 @@ import type { CrossSoCScoreComparison } from '../scoring/comparator';
 import { computeCrossScenarioAggregate } from '../scoring/formula';
 import type { BenchmarkRunSummary, LeaderboardEntry, SoCProfile } from '../sim/types';
 
-function escapeHtml(text: string): string {
+import { isStrictOfficialLeaderboardEntry } from './leaderboard';
+
+export function escapeHtml(text: string): string {
   return text
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 export const DEFAULT_SANDBOX_SAMPLE_CODE = `// 範例：動態拓撲感知與熱餘量收斂調度器（純 ES2022 JS，可於沙盒直接執行）
@@ -186,9 +189,12 @@ export function renderCrossSoCTableBody(rows: readonly CrossSoCScoreComparison[]
     .join('');
 }
 
-export function renderLeaderboardTableBody(entries: readonly LeaderboardEntry[]): string {
+export function renderLeaderboardTableBody(
+  entries: readonly LeaderboardEntry[],
+  emptyMessage = '目前篩選條件下尚無紀錄。官方榜僅收錄 30s official_hidden / Blind / 50% 成績。',
+): string {
   if (entries.length === 0) {
-    return '<tr><td colspan="9">目前尚無排行榜紀錄。完成四級基準跑分或沙盒評測後點擊「寫入排行榜」。</td></tr>';
+    return `<tr><td colspan="9">${escapeHtml(emptyMessage)}</td></tr>`;
   }
   return entries
     .map((e) => {
@@ -196,9 +202,11 @@ export function renderLeaderboardTableBody(entries: readonly LeaderboardEntry[])
         e.deltaVsBaseline === null
           ? '—'
           : `${e.deltaVsBaseline >= 0 ? '+' : ''}${e.deltaVsBaseline.toFixed(1)}`;
-      const elig = e.isOfficialEligible
-        ? '<span class="badge badge-ok">● 正式</span>'
-        : '<span class="badge badge-drop">▲ 沙盒</span>';
+      const strictOfficial = isStrictOfficialLeaderboardEntry(e);
+      const elig = strictOfficial
+        ? '<span class="badge badge-ok">● 正式 30s</span>'
+        : `<span class="badge badge-drop">▲ ${escapeHtml(e.suiteType === 'dev' ? '開發預覽' : `${Math.round(e.durationMs / 1000)}s 預覽`)}</span>`;
+      const durSec = `${Math.round(e.durationMs / 1000)}s`;
       return `
         <tr>
           <th scope="row">${escapeHtml(e.label)}</th>
@@ -206,7 +214,7 @@ export function renderLeaderboardTableBody(entries: readonly LeaderboardEntry[])
           <td class="num-cell" data-label="總分">${e.totalScore.toFixed(1)}</td>
           <td class="num-cell" data-label="Δ 基準">${deltaStr}</td>
           <td class="num-cell" data-label="四維">${e.avgFluency.toFixed(1)}/${e.avgThermal.toFixed(1)}/${e.avgEfficiency.toFixed(1)}/${e.avgSpeed.toFixed(1)}</td>
-          <td data-label="設定"><code>${escapeHtml(e.suiteType)} / ${escapeHtml(e.observationMode)} / ${e.coolingStrength}%</code></td>
+          <td data-label="設定"><code>${escapeHtml(e.suiteType)} / ${escapeHtml(e.observationMode)} / ${e.coolingStrength}% / ${durSec}</code></td>
           <td data-label="版本雜湊"><code>${escapeHtml(e.simVersion)} · p${escapeHtml(e.promptVersion)} · #${escapeHtml(e.codeHash.slice(0, 8))}</code></td>
           <td data-label="資格">${elig}</td>
           <td data-label="操作"><button type="button" class="btn btn-sm" data-delete-entry="${escapeHtml(e.id)}">刪除</button></td>
