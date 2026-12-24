@@ -1,8 +1,9 @@
 # `cpu-sched-bench` LLM 調度演算法出題提示詞
 
-> **promptVersion**：`1.0.0`  
+> **promptVersion**：`1.1.0`  
 > **simVersion**：`0.2.0-phase2`  
 > **範疇聲明**：嚴格純 CPU 子系統（核心運算、叢集共享時脈 DVFS、切換延遲、跨叢集遷移成本、溫度相依漏電、二階 RC 熱網路與硬體降頻）。不包含 GPU / NPU / Modem / ISP / DRAM 模型；`120fps`（`8.3333 ms`）代表 CPU 端 `UI → RenderThread` 幀準備死線。
+> **修訂紀錄**：`1.1.0` 補上 `reset(soc)` 傳入的 `SoCProfile` 唯讀型別契約（`ipcFactor`、`opps[].dynamicPowerMw`、`thermal` 等），明確區分 `reset(soc)` 的物件陣列 `opps` 與 `decide(obs)` 的純數值陣列 `oppsMhz`。
 
 ---
 
@@ -12,6 +13,55 @@
 你的程式碼須定義全域函式 `decide(obs)`，並可選擇性定義 `reset(soc)`（每次啟動新場景時呼叫一次）。
 
 > **安全邊界聲明**：沙盒僅防誤觸 API 汙染與同步無窮迴圈（單批逾時 `50 ms` 將直接 `worker.terminate()`），非瀏覽器級惡意代碼安全沙盒。
+
+### `SoCProfile`（傳入 `reset(soc)` 的唯讀硬體拓撲與熱網路規格）
+
+注意：`reset(soc)` 收到的 `clusters[].opps` 是**物件陣列**（含 `voltageMv` 與 `dynamicPowerMw`），與 `decide(obs)` 內的純數值陣列 `oppsMhz` 不同。
+
+```ts
+interface SoCProfile {
+  readonly id: string;
+  readonly name: string;
+  readonly vendor: 'Google' | 'Qualcomm' | 'Apple' | 'MediaTek';
+  readonly processNode: string;
+  readonly architectureSummary: string;
+  readonly defaultSchedulerId: string;
+  readonly clusters: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly tier: 'prime' | 'big' | 'mid' | 'little';
+    readonly coreCount: number;
+    readonly archName: string;
+    readonly ipcFactor: number; // 單週期相對算力；workRatePerMs = (freqMhz / 1000) * ipcFactor
+    readonly opps: readonly {
+      readonly freqMhz: number;
+      readonly voltageMv: number;
+      readonly dynamicPowerMw: number; // 單核滿載動態功耗 (mW)
+      readonly capacity: number; // 正規化算力 (1..1024)
+    }[]; // 嚴格遞增
+    readonly idlePowerMw: number; // 單核淺休眠待命功耗 (mW)
+    readonly leakageBaseMw: number; // 25°C 標稱電壓單核基準漏電功耗 (mW)
+    readonly dvfsTransitionUs: number; // 叢集調頻延遲 (us)
+  }[];
+  readonly migrationCostUs: {
+    readonly intraCluster: number;
+    readonly interCluster: number;
+  };
+  readonly thermal: {
+    readonly tEnvDefaultC: number;
+    readonly cCoreJPerK: number;
+    readonly cSkinJPerK: number;
+    readonly rCoreToSkinKPerW: number;
+    readonly rSkinToEnvNomKPerW: number;
+    readonly leakageBetaPerK: number;
+    readonly tCoreSoftThrottleC: number;
+    readonly tCoreHardThrottleC: number;
+    readonly tSkinSoftThrottleC: number;
+    readonly tSkinHardThrottleC: number;
+    readonly minThrottleRatio: number;
+  };
+}
+```
 
 ### `SchedulerObservation`（傳入 `decide(obs)` 的唯讀盲測觀測）
 

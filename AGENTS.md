@@ -30,7 +30,7 @@
    - 任何插入 `innerHTML` 的文字常數（如含 `<iframe sandbox="allow-scripts">` 字樣的 `SANDBOX_SECURITY_NOTE`）必先經 `escapeHtmlAttr()` 跳脫，避免瀏覽器將說明文字誤解析為未閉合 HTML 標籤。
 7. **`WALT*` 修正紀錄（Phase 2）**：修正 `src/schedulers/walt-style.ts` 先前將高 `recentWindowDemand` 的 `bg_compute` 與 `interactive_burst` 混為同一佇列造成餓死的問題（`8s Gen 3` 由 `71.7` 回升至 `86.6`，掉幀 `0.00%`）。
 8. **跨 SoC 比較不變量**：`src/scoring/comparator.ts` 同時呈現絕對分與 `Δ vs. Balanced Baseline`；由於各晶片 `R_sa_nom` 與 `oppDynamicEnergySpreadRatio`（例如 `A20 Pro` 為 `6.7×`）不同，不可單憑絕對省電分跨晶片比較硬體優劣。
-9. **版本與隱藏微擾**：`SIM_VERSION = '0.2.0-phase2'`、`PROMPT_VERSION = '1.0.0'`；`official_hidden` 套件強制鎖定 `blind`、`coolingStrength = 50`，並將 `deriveOfficialPerturbation(seed)` 產生的 `tEnvC`（`23–27°C`）傳入 `SimulationEngine`。
+9. **版本與隱藏微擾**：`SIM_VERSION = '0.2.0-phase2'`、`PROMPT_VERSION = '1.1.0'`（`1.1.0` 補齊 `reset(soc)` `SoCProfile` 契約，含 `ipcFactor` 與 `opps[].dynamicPowerMw`；`docs/LLM_BENCHMARK_REPORT.md` 保留 `1.0.0` 歷史實測紀錄）；`official_hidden` 套件強制鎖定 `blind`、`coolingStrength = 50`，並將 `deriveOfficialPerturbation(seed)` 產生的 `tEnvC`（`23–27°C`）傳入 `SimulationEngine`。
 10. **`Pixel*` 修正紀錄（Phase 2.1）**：修正 `src/schedulers/pixel-style.ts` 先前在 `headroom < 0.42` 時跳過 `tier === 'big'` 並把前景幀丟給慢速 `mid` 的 Bug（`8s Gen 4` 由 `74.1` 回升至 `86.3`、`Dimensity 9400` 由 `76.2` 回升至 `88.4`、`Tensor G5` 由 `84.9` 回升至 `87.4`）。
 11. **排行榜與 HTML 跳脫不變量（Phase 2.1）**：`LeaderboardEntry` 必含 `durationMs`；`isStrictOfficialLeaderboardEntry()` 嚴格限定 `official_hidden + blind + 50% + 30000ms + isOfficialEligible`，預設檢視僅顯示正式榜且 `all` 分區正式榜優先。所有 `innerHTML` 欄位必經 `& < > " '` 完整跳脫；`sourceUrl` 必驗證 `https?:` 協定。
 12. **GitHub Pages 部署踩坑（`base: './'`）**：

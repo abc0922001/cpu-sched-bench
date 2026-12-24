@@ -370,6 +370,6 @@ export interface LeaderboardEntry {
 }
 
 export const SIM_VERSION = '0.2.0-phase2';
-export const PROMPT_VERSION = '1.0.0';
+export const PROMPT_VERSION = '1.1.0';
 export const VSYNC_PERIOD_MS = 1000 / 120; // 8.333333333333334 ms
 export const VSYNC_EPSILON_MS = 1e-6;

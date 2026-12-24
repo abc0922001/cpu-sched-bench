@@ -9,7 +9,7 @@ import {
 import { SimulationEngine } from '../src/sim/engine';
 import { PROMPT_VERSION, SIM_VERSION, type LeaderboardEntry } from '../src/sim/types';
 import { ALL_SOCS, validateSoCProfile } from '../src/socs/registry';
-import { renderLeaderboardTableBody } from '../src/ui/arena-phase2';
+import { buildFilledPromptText, renderLeaderboardTableBody } from '../src/ui/arena-phase2';
 import { computeParetoFrontier } from '../src/ui/canvas-pareto';
 import {
   exportLeaderboardJson,
@@ -121,9 +121,30 @@ describe('Phase 2 SoCs, schedulers, hidden seeds, prompt contract, comparator, a
       '{{R_SA}}',
       '{{T_CORE_SOFT}}',
       '{{T_SKIN_SOFT}}',
+      'SoCProfile',
+      'ipcFactor',
+      'dynamicPowerMw',
+      'voltageMv',
+      'idlePowerMw',
+      'leakageBaseMw',
+      'dvfsTransitionUs',
+      'migrationCostUs',
+      'intraCluster',
+      'interCluster',
+      'tCoreSoftThrottleC',
+      'tSkinSoftThrottleC',
+      'minThrottleRatio',
     ];
     for (const token of requiredFields) {
       expect(promptDoc, `Missing contract field in prompt doc: ${token}`).toContain(token);
+    }
+
+    // 確保 UI 模板裁切後兩套提示詞皆仍完整保留 reset(soc) 與 decide(obs) 契約
+    for (const tpl of ['general', 'single'] as const) {
+      const filled = buildFilledPromptText(promptDoc, tpl, ALL_SOCS[0]!);
+      expect(filled, `${tpl} missing SoCProfile`).toContain('SoCProfile');
+      expect(filled, `${tpl} missing SchedulerObservation`).toContain('SchedulerObservation');
+      expect(filled, `${tpl} missing SchedulerDecision`).toContain('SchedulerDecision');
     }
   });
 
