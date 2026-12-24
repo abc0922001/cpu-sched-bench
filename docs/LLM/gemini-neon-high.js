@@ -759,4 +759,129 @@ function decide(obs) {
       if (cl.id === _state.lastUiClusterId && (now - _state.lastUiDoneMs) <= 1) {
         targetFreq = Math.min(cl.currentFreqMhz, maxAllowed);
         pickMode = 'floor';
-        clClass
+        clClass = 'frame';
+      } else {
+        targetFreq = minFreq;
+        pickMode = 'floor';
+        clClass = 'idle';
+      }
+    } else {
+      let hasFrame = false;
+      let hasBurst = false;
+      let hasIo = false;
+      let minEffSlack = Infinity;
+      let maxBurstAge = 0;
+      let maxDemand = 0;
+      let maxUtil = 0;
+
+      for (let k = 0; k < tasksOnCl.length; k++) {
+        const t = tasksOnCl[k];
+        if (t.recentWindowDemand > maxDemand) maxDemand = t.recentWindowDemand;
+        if (t.ewmaUtil > maxUtil) maxUtil = t.ewmaUtil;
+
+        if (t.isFrameCritical || t.kind === 'ui_frame' || t.kind === 'render_frame') {
+          hasFrame = true;
+          const es = getFrameEffSlack(t);
+          if (es < minEffSlack) minEffSlack = es;
+        } else if (t.kind === 'interactive_burst') {
+          hasBurst = true;
+          const age = now - t.arrivalMs;
+          if (age > maxBurstAge) maxBurstAge = age;
+        } else if (t.kind === 'io_worker') {
+          hasIo = true;
+        }
+      }
+
+      if (hasFrame) {
+        clClass = 'frame';
+        pickMode = 'ceil';
+        // Steady pacing base adjusted by empirical frame slack
+        let ratio = _state.frameFreqRatio;
+
+        // Real-time deadline rescue guard
+        if (minEffSlack <= 0.6) {
+          ratio = 1.0;
+        } else if (minEffSlack <= 1.8) {
+          ratio = Math.max(ratio, 0.88);
+        } else if (minEffSlack <= 2.8) {
+          ratio = Math.max(ratio, 0.76);
+        } else if (maxDemand < 260 && maxUtil < 260 && _state.jankPressure < 0.1) {
+          // Very light UI frame: allow modest energy saving without risking pacing
+          ratio = Math.min(ratio, 0.66);
+        }
+
+        // Mild thermal soft cap only when deadline still has comfortable margin
+        if (effHeadroom < 0.28 && minEffSlack > 2.2) {
+          ratio = Math.min(ratio, 0.80);
+        }
+
+        targetFreq = minFreq + span * _clamp(ratio, 0.35, 1.0);
+      } else if (hasBurst) {
+        clClass = 'burst';
+        pickMode = 'ceil';
+        // Fast response for p90 burst latency, modulated smoothly by thermal headroom
+        let ratio = effHeadroom >= 0.55
+          ? 0.82
+          : (0.56 + _clamp((effHeadroom - 0.15) / 0.40, 0.0, 1.0) * 0.26);
+
+        if (maxBurstAge >= 6) ratio = Math.min(1.0, ratio + 0.10);
+        if (maxBurstAge >= 12) ratio = Math.min(1.0, ratio + 0.10);
+        if (maxDemand < 240 && maxUtil < 240 && maxBurstAge < 4) {
+          ratio = Math.min(ratio, 0.68);
+        }
+
+        targetFreq = minFreq + span * _clamp(ratio, 0.40, 1.0);
+      } else if (hasIo) {
+        clClass = 'io';
+        pickMode = 'nearest';
+        const thermalScale = effHeadroom >= 0.55 ? 1.0 : (0.76 + (effHeadroom / 0.55) * 0.24);
+        const utilScale = maxUtil < 280 ? 0.85 : 1.02;
+        targetFreq = prof.sweetFreq * thermalScale * utilScale;
+      } else {
+        // Pure bg_compute: anchor to analytical energy sweet-spot and scale down under thermal pressure
+        clClass = 'bg';
+        pickMode = 'nearest';
+        if (bgPolicy.dutyLowFreqOnly) {
+          targetFreq = minFreq;
+          pickMode = 'floor';
+        } else if (effHeadroom >= 0.65) {
+          targetFreq = prof.sweetFreq;
+        } else if (effHeadroom >= 0.35) {
+          const frac = (effHeadroom - 0.35) / 0.30;
+          targetFreq = prof.sweetFreq * (0.76 + 0.24 * frac);
+        } else {
+          targetFreq = Math.max(minFreq, prof.sweetFreq * 0.65);
+          pickMode = 'floor';
+        }
+      }
+    }
+
+    let chosenOpp = _pickLegalOpp(prof.opps, targetFreq, maxAllowed, pickMode);
+
+    // Asymmetric DVFS anti-chatter hysteresis:
+    // - Never block ramp-up or idle drop (protects S_jank & S_idle_waste)
+    // - Never block immediate drop when shifting from frame/burst to pure bg_compute
+    // - Hold briefly on active-to-active down-steps within the same class to reduce switch overhead
+    const prevClass = _state.clusterLastClass.get(cl.id) || 'idle';
+    const lastUp = _state.clusterLastUpMs.get(cl.id) ?? -999;
+
+    if (chosenOpp > cl.currentFreqMhz) {
+      _state.clusterLastUpMs.set(cl.id, now);
+    } else if (
+      clClass !== 'idle' &&
+      clClass === prevClass &&
+      chosenOpp < cl.currentFreqMhz &&
+      cl.currentFreqMhz <= maxAllowed + 1e-6
+    ) {
+      const holdMs = clClass === 'frame' ? 3 : clClass === 'burst' ? 4 : 8;
+      if (now - lastUp < holdMs) {
+        chosenOpp = _pickLegalOpp(prof.opps, cl.currentFreqMhz, maxAllowed, 'floor');
+      }
+    }
+
+    _state.clusterLastClass.set(cl.id, clClass);
+    clusterFreqMhz[cl.id] = chosenOpp;
+  }
+
+  return { coreAssignments, clusterFreqMhz };
+}
