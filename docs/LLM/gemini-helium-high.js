@@ -1,1046 +1,1352 @@
-// cpu-sched-bench general-cross-soc scheduler (pure ES2022, blind-mode safe)
+// cpu-sched-bench v1.1.0 general-cross-soc scheduler (pure ES2022, blind-mode safe)
 
-const __TIERS_IPC = Object.freeze({
-  prime: 1.35,
-  big: 1.12,
-  mid: 0.88,
-  little: 0.58,
-});
+const __CSB = (() => {
+  const TIERS_IPC_FALLBACK = Object.freeze({
+    prime: 1.35,
+    big: 1.12,
+    mid: 0.88,
+    little: 0.58,
+  });
 
-const __TIERS_EFF_BONUS = Object.freeze({
-  little: 1.45,
-  mid: 1.18,
-  big: 0.96,
-  prime: 0.78,
-});
+  const state = {
+    // Hardware profiles from reset(soc)
+    hasSocProfile: false,
+    hasExactPower: false,
+    hasExactThermal: false,
+    clusterProfiles: new Map(), // clusterId -> profile
+    clustersByPerf: [],
+    clustersByEff: [],
+    migIntraUs: 15,
+    migInterUs: 120,
+    thermalCfg: {
+      tEnvDefaultC: 25,
+      cCoreJPerK: 0.35,
+      cSkinJPerK: 12.0,
+      rCoreToSkinKPerW: 6.0,
+      rSkinToEnvNomKPerW: 9.0,
+      leakageBetaPerK: 0.025,
+      tCoreSoftThrottleC: 82,
+      tCoreHardThrottleC: 95,
+      tSkinSoftThrottleC: 44,
+      tSkinHardThrottleC: 48,
+      minThrottleRatio: 0.45,
+    },
 
-const __TIERS_SWEET_RATIO = Object.freeze({
-  prime: 0.44,
-  big: 0.48,
-  mid: 0.54,
-  little: 0.62,
-});
+    // Runtime thermal & RC estimator
+    prevTimeMs: -1,
+    thermalInit: false,
+    tEnvEstC: 25,
+    prevTCoreC: 30,
+    prevTSkinC: 25,
+    prevHeadroom: 1.0,
+    emaDCoreCPerMs: 0,
+    emaDSkinCPerMs: 0,
+    rSaEstKPerW: 9.0,
+    skinWinStartMs: -1,
+    skinWinStartC: 25,
+    skinWinCoreSum: 0,
+    skinWinSkinSum: 0,
+    skinWinCount: 0,
+    smoothedBudgetMw: 1e6,
+    thermalPressure: 0,
+    bgAdmitCooldownUntilMs: 0,
 
-const __TIERS_ECO_RATIO = Object.freeze({
-  prime: 0.34,
-  big: 0.38,
-  mid: 0.42,
-  little: 0.48,
-});
+    // Per-cluster DVFS state
+    lastClusterFreqMhz: new Map(),
+    downVoteCount: new Map(),
 
-const __state = {
-  clusterProfiles: new Map(), // clusterId -> profile
-  clustersByPerf: [],         // fastest first
-  clustersByEff: [],          // most power-efficient first
-  prevTimeMs: -1,
-  initializedThermal: false,
-  startTCore: 30,
-  startTSkin: 25,
-  prevTCore: 30,
-  prevTSkin: 25,
-  prevHeadroom: 1.0,
-  emaDCore: 0,
-  emaDSkin: 0,
-  emaDHeadroom: 0,
-  thermalPressure: 0,
-  bgCapCurrent: 99,
-  bgCapCooldownUntilMs: 0,
-  lastClusterFreq: new Map(),
-  downVoteCount: new Map(),
-  lastFrameClusterId: null,
-  lastFrameCoreId: null,
-  lastFrameActiveMs: -100,
-  frameCoreById: new Map(),
-  frameInfoById: new Map(),
-  taskTracker: new Map(),
-  lastAssigned: new Map(),    // taskId -> { coreId, clusterId }
-  estUiWork: 0,               // normalized work units (ms * ipc * GHz)
-  estRenderWork: 0,
-  frameWorkSeeded: false,
-  frameMissStreak: 0,
-  estFrameBudgetMs: 8.3333,
-};
+    // Frame & task tracking (blind-mode normalized work units)
+    estFrameBudgetMs: 8.3333,
+    estUiWork: 2.0,
+    madUiWork: 0.25,
+    estRenderWork: 2.3,
+    madRenderWork: 0.28,
+    workPriorSeeded: false,
+    frameMissStreak: 0,
+    lastFrameClusterId: null,
+    lastFrameCoreId: null,
+    lastFrameActiveMs: -100,
+    frameInfoById: new Map(),   // fKey -> { firstArrivalMs, deadlineMs, lastSeenMs, settled }
+    lastRenderCoreById: null,
+    taskTracker: new Map(),     // taskId -> tracking record
+    lastAssigned: new Map(),    // taskId -> { coreId, clusterId, role }
+    prevBgRunningIds: new Set(),
+  };
 
-function __clamp(v, lo, hi) {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-function __isPosNum(v) {
-  return typeof v === 'number' && Number.isFinite(v) && v > 0;
-}
-
-function __sortedUniqueOpps(rawOpps) {
-  if (!Array.isArray(rawOpps) || rawOpps.length === 0) return [];
-  const nums = [];
-  for (let i = 0; i < rawOpps.length; i++) {
-    const item = rawOpps[i];
-    const f = typeof item === 'number' ? item : item?.freqMhz;
-    if (__isPosNum(f)) nums.push(f);
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
   }
-  if (nums.length === 0) return [];
-  nums.sort((a, b) => a - b);
-  const out = [nums[0]];
-  for (let i = 1; i < nums.length; i++) {
-    if (nums[i] !== out[out.length - 1]) out.push(nums[i]);
-  }
-  return out;
-}
 
-function __nearestOpp(sortedOpps, targetMhz) {
-  if (sortedOpps.length === 0) return 0;
-  let best = sortedOpps[0];
-  let bestDiff = Math.abs(best - targetMhz);
-  for (let i = 1; i < sortedOpps.length; i++) {
-    const d = Math.abs(sortedOpps[i] - targetMhz);
-    if (d < bestDiff) {
-      bestDiff = d;
-      best = sortedOpps[i];
+  function isPosNum(v) {
+    return typeof v === 'number' && Number.isFinite(v) && v > 0;
+  }
+
+  function isFiniteNum(v) {
+    return typeof v === 'number' && Number.isFinite(v);
+  }
+
+  function sortedUniqueNums(arr) {
+    if (!Array.isArray(arr) || arr.length === 0) return [];
+    const tmp = [];
+    for (let i = 0; i < arr.length; i++) {
+      if (isPosNum(arr[i])) tmp.push(arr[i]);
     }
+    if (tmp.length === 0) return [];
+    tmp.sort((a, b) => a - b);
+    const out = [tmp[0]];
+    for (let i = 1; i < tmp.length; i++) {
+      if (tmp[i] !== out[out.length - 1]) out.push(tmp[i]);
+    }
+    return out;
   }
-  return best;
-}
 
-function __ceilOpp(legalOpps, targetMhz) {
-  for (let i = 0; i < legalOpps.length; i++) {
-    if (legalOpps[i] >= targetMhz - 1e-6) return legalOpps[i];
+  function getLegalOppsMhz(prof, obsMaxAllowedMhz) {
+    const all = prof.sortedFreqs;
+    if (all.length === 0) return [0];
+    if (!isPosNum(obsMaxAllowedMhz)) return all;
+    const out = [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i] <= obsMaxAllowedMhz + 1e-6) out.push(all[i]);
+    }
+    return out.length > 0 ? out : [all[0]];
   }
-  return legalOpps[legalOpps.length - 1];
-}
 
-function __getLegalOpps(profile, maxAllowedMhz) {
-  const opps = profile.sortedOpps;
-  if (opps.length === 0) return [0];
-  if (!__isPosNum(maxAllowedMhz)) return opps;
-  const out = [];
-  for (let i = 0; i < opps.length; i++) {
-    if (opps[i] <= maxAllowedMhz + 1e-6) out.push(opps[i]);
+  function nearestVal(sorted, target) {
+    if (sorted.length === 0) return 0;
+    let best = sorted[0];
+    let bestDiff = Math.abs(best - target);
+    for (let i = 1; i < sorted.length; i++) {
+      const d = Math.abs(sorted[i] - target);
+      if (d < bestDiff) {
+        bestDiff = d;
+        best = sorted[i];
+      }
+    }
+    return best;
   }
-  return out.length > 0 ? out : [opps[0]];
-}
 
-function __resetRuntimeState() {
-  __state.prevTimeMs = -1;
-  __state.initializedThermal = false;
-  __state.startTCore = 30;
-  __state.startTSkin = 25;
-  __state.prevTCore = 30;
-  __state.prevTSkin = 25;
-  __state.prevHeadroom = 1.0;
-  __state.emaDCore = 0;
-  __state.emaDSkin = 0;
-  __state.emaDHeadroom = 0;
-  __state.thermalPressure = 0;
-  __state.bgCapCurrent = 99;
-  __state.bgCapCooldownUntilMs = 0;
-  __state.lastClusterFreq.clear();
-  __state.downVoteCount.clear();
-  __state.lastFrameClusterId = null;
-  __state.lastFrameCoreId = null;
-  __state.lastFrameActiveMs = -100;
-  __state.frameCoreById.clear();
-  __state.frameInfoById.clear();
-  __state.taskTracker.clear();
-  __state.lastAssigned.clear();
-  __state.frameMissStreak = 0;
-  __state.estFrameBudgetMs = 8.3333;
-  __seedFrameWorkPrior();
-}
+  function ceilVal(sorted, target) {
+    for (let i = 0; i < sorted.length; i++) {
+      if (sorted[i] >= target - 1e-6) return sorted[i];
+    }
+    return sorted[sorted.length - 1];
+  }
 
-function __inferPowerSweetOpp(rawCluster, sortedOpps, ipcEst, tier) {
-  const minOpp = sortedOpps[0];
-  const maxOpp = sortedOpps[sortedOpps.length - 1];
+  function leakPowerMw(prof, tCoreC, voltageMv) {
+    if (!prof.hasExactPower) return 0;
+    const beta = state.thermalCfg.leakageBetaPerK;
+    const expTerm = Math.exp(clamp(beta * (tCoreC - 25), -2.5, 4.0));
+    const vRatio = prof.vNomMv > 0 && isPosNum(voltageMv)
+      ? clamp(voltageMv / prof.vNomMv, 0.55, 1.85)
+      : 1.0;
+    return prof.leakageBaseMw * expTerm * vRatio;
+  }
 
-  // If soc.clusters exposes per-OPP power table, optimize perf/Watt directly
-  if (Array.isArray(rawCluster?.opps) && rawCluster.opps.length > 0) {
-    let bestFreq = null;
-    let bestScore = -1;
-    for (let i = 0; i < rawCluster.opps.length; i++) {
-      const o = rawCluster.opps[i];
-      const f = o?.freqMhz;
-      const p = o?.powerMw ?? o?.power ?? o?.dynamicPower;
-      if (__isPosNum(f) && __isPosNum(p)) {
-        const eff = (f * ipcEst) / p;
-        if (eff > bestScore) {
-          bestScore = eff;
-          bestFreq = f;
+  function getOppRecord(prof, freqMhz) {
+    const rec = prof.oppByFreq.get(freqMhz);
+    if (rec) return rec;
+    const nearest = nearestVal(prof.sortedFreqs, freqMhz);
+    return prof.oppByFreq.get(nearest) || null;
+  }
+
+  function coreActivePowerMw(prof, freqMhz, tCoreC) {
+    if (!prof.hasExactPower) return 0;
+    const opp = getOppRecord(prof, freqMhz);
+    if (!opp) return 0;
+    return opp.dynamicPowerMw + leakPowerMw(prof, tCoreC, opp.voltageMv);
+  }
+
+  function coreIdlePowerMw(prof, tCoreC) {
+    if (!prof.hasExactPower) return 0;
+    return prof.idlePowerMw + 0.35 * leakPowerMw(prof, tCoreC, prof.minVoltageMv);
+  }
+
+  function workRatePerMs(prof, freqMhz) {
+    return (freqMhz / 1000) * prof.ipcFactor;
+  }
+
+  function energyPerWork(prof, freqMhz, tCoreC) {
+    const rate = Math.max(workRatePerMs(prof, freqMhz), 1e-6);
+    if (prof.hasExactPower) {
+      return coreActivePowerMw(prof, freqMhz, tCoreC) / rate;
+    }
+    // Fallback approximation when reset(soc) was not invoked
+    const fFrac = freqMhz / Math.max(prof.maxFreqMhz, 1);
+    const pApprox = 0.25 + Math.pow(fFrac, 2.6);
+    return pApprox / rate;
+  }
+
+  function pickBgOpps(prof, legalFreqs, tCoreC, allowThroughputBoost) {
+    let minE = Infinity;
+    let minEIdx = 0;
+    const epw = new Array(legalFreqs.length);
+    for (let i = 0; i < legalFreqs.length; i++) {
+      const e = energyPerWork(prof, legalFreqs[i], tCoreC);
+      epw[i] = e;
+      if (e < minE) {
+        minE = e;
+        minEIdx = i;
+      }
+    }
+    // When cool with ample headroom, pick fastest OPP within +7% of min energy-per-work
+    let sweetIdx = minEIdx;
+    if (allowThroughputBoost && minE > 0) {
+      for (let i = minEIdx + 1; i < legalFreqs.length; i++) {
+        if (epw[i] <= minE * 1.07) {
+          sweetIdx = i;
+        } else {
+          break;
         }
       }
     }
-    if (bestFreq !== null) return __nearestOpp(sortedOpps, bestFreq);
-  }
-
-  // If explicit V-f / dynamic-static coefficients exist
-  const dyn = rawCluster?.dynamicPowerCoeff ?? rawCluster?.dynCoeff ?? rawCluster?.cDyn;
-  const sta = rawCluster?.staticPowerMw ?? rawCluster?.leakagePowerMw ?? rawCluster?.pStatic;
-  if (__isPosNum(dyn) && typeof sta === 'number' && Number.isFinite(sta) && sta >= 0) {
-    let bestFreq = minOpp;
-    let bestScore = -1;
-    for (let i = 0; i < sortedOpps.length; i++) {
-      const f = sortedOpps[i];
-      const fGhz = f / 1000;
-      // Approximate superlinear V(f)^2 * f ~= f^2.6 under CMOS scaling
-      const p = sta + dyn * Math.pow(fGhz, 2.6);
-      const eff = (fGhz * ipcEst) / Math.max(p, 1e-9);
-      if (eff > bestScore) {
-        bestScore = eff;
-        bestFreq = f;
-      }
-    }
-    return bestFreq;
-  }
-
-  const ratio = __TIERS_SWEET_RATIO[tier] ?? 0.52;
-  return __nearestOpp(sortedOpps, maxOpp * ratio);
-}
-
-function __buildClusterProfiles(rawClusters) {
-  __state.clusterProfiles.clear();
-  __state.clustersByPerf = [];
-  __state.clustersByEff = [];
-  if (!Array.isArray(rawClusters) || rawClusters.length === 0) return;
-
-  let globalMaxOpp = 1;
-  const parsed = [];
-  for (let i = 0; i < rawClusters.length; i++) {
-    const rc = rawClusters[i];
-    if (!rc) continue;
-    const id = String(rc.id ?? rc.clusterId ?? `c${i}`);
-    const sortedOpps = __sortedUniqueOpps(rc.oppsMhz ?? rc.opps);
-    if (sortedOpps.length === 0) continue;
-    const maxOpp = sortedOpps[sortedOpps.length - 1];
-    if (maxOpp > globalMaxOpp) globalMaxOpp = maxOpp;
-    const tier = typeof rc.tier === 'string' && __TIERS_IPC[rc.tier] ? rc.tier : 'mid';
-    parsed.push({ rc, id, tier, sortedOpps, maxOpp });
-  }
-
-  for (let i = 0; i < parsed.length; i++) {
-    const { rc, id, tier, sortedOpps, maxOpp } = parsed[i];
-    const minOpp = sortedOpps[0];
-    const explicitIpc =
-      rc.ipc ?? rc.perfPerMhz ?? rc.ipcFactor ?? rc.relativeIpc ?? rc.perfScale ?? null;
-    const freqScaleBias = 0.90 + 0.14 * (maxOpp / globalMaxOpp);
-    const ipcEst = __isPosNum(explicitIpc)
-      ? explicitIpc
-      : (__TIERS_IPC[tier] ?? 0.88) * freqScaleBias;
-
-    const sweetFreqMhz = __inferPowerSweetOpp(rc, sortedOpps, ipcEst, tier);
-    const ecoFreqMhz = __nearestOpp(sortedOpps, maxOpp * (__TIERS_ECO_RATIO[tier] ?? 0.42));
-    const midHighFreqMhz = __nearestOpp(sortedOpps, maxOpp * 0.76);
-    const peakRate = ipcEst * (maxOpp / 1000);
-    const sweetRate = ipcEst * (sweetFreqMhz / 1000);
-
-    // Relative efficiency score (higher = preferred for background/low-power work)
-    const explicitEff = rc.efficiency ?? rc.perfPerWatt ?? null;
-    const effScore = __isPosNum(explicitEff)
-      ? explicitEff
-      : (__TIERS_EFF_BONUS[tier] ?? 1.0) * (globalMaxOpp / maxOpp);
-
-    const coreCountHint = Array.isArray(rc.cores)
-      ? rc.cores.length
-      : Array.isArray(rc.coreIds)
-        ? rc.coreIds.length
-        : __isPosNum(rc.coreCount)
-          ? rc.coreCount
-          : 1;
-
-    const profile = {
-      id,
-      tier,
-      sortedOpps,
-      minOpp,
-      maxOpp,
-      ipcEst,
-      sweetFreqMhz,
-      ecoFreqMhz: Math.min(ecoFreqMhz, sweetFreqMhz),
-      midHighFreqMhz: Math.max(midHighFreqMhz, sweetFreqMhz),
-      peakRate,
-      sweetRate,
-      effScore,
-      coreCountHint,
+    return {
+      minEIdx,
+      sweetIdx,
+      minEFreqMhz: legalFreqs[minEIdx],
+      sweetFreqMhz: legalFreqs[sweetIdx],
     };
-
-    __state.clusterProfiles.set(id, profile);
-    __state.clustersByPerf.push(profile);
-    __state.clustersByEff.push(profile);
   }
 
-  __state.clustersByPerf.sort((a, b) => {
-    if (Math.abs(b.peakRate - a.peakRate) > 1e-6) return b.peakRate - a.peakRate;
-    if (b.maxOpp !== a.maxOpp) return b.maxOpp - a.maxOpp;
-    return a.id.localeCompare(b.id);
-  });
+  function buildClusterProfilesFromSoc(soc) {
+    state.clusterProfiles.clear();
+    state.clustersByPerf = [];
+    state.clustersByEff = [];
+    state.hasSocProfile = false;
+    state.hasExactPower = false;
+    state.hasExactThermal = false;
 
-  __state.clustersByEff.sort((a, b) => {
-    if (Math.abs(b.effScore - a.effScore) > 1e-6) return b.effScore - a.effScore;
-    if (a.maxOpp !== b.maxOpp) return a.maxOpp - b.maxOpp;
-    return a.id.localeCompare(b.id);
-  });
-}
+    if (!soc || !Array.isArray(soc.clusters) || soc.clusters.length === 0) return;
 
-function __seedFrameWorkPrior() {
-  const byPerf = __state.clustersByPerf;
-  if (byPerf.length === 0) {
-    __state.estUiWork = 2.0;
-    __state.estRenderWork = 2.3;
-    __state.frameWorkSeeded = false;
-    return;
-  }
-  const ref = byPerf.length >= 2 && byPerf[1].tier !== 'little' ? byPerf[1] : byPerf[0];
-  __state.estUiWork = ref.sweetRate * 2.1;
-  __state.estRenderWork = ref.sweetRate * 2.4;
-  __state.frameWorkSeeded = true;
-}
-
-function reset(soc) {
-  __buildClusterProfiles(soc?.clusters);
-  __resetRuntimeState();
-}
-
-function __ensureProfilesFromObs(obs) {
-  const obsClusters = obs.clusters;
-  if (!Array.isArray(obsClusters)) return;
-  let needRebuild = __state.clusterProfiles.size === 0;
-  if (!needRebuild) {
-    for (let i = 0; i < obsClusters.length; i++) {
-      if (!__state.clusterProfiles.has(String(obsClusters[i].id))) {
-        needRebuild = true;
-        break;
+    if (soc.migrationCostUs) {
+      if (isFiniteNum(soc.migrationCostUs.intraCluster) && soc.migrationCostUs.intraCluster >= 0) {
+        state.migIntraUs = soc.migrationCostUs.intraCluster;
+      }
+      if (isFiniteNum(soc.migrationCostUs.interCluster) && soc.migrationCostUs.interCluster >= 0) {
+        state.migInterUs = soc.migrationCostUs.interCluster;
       }
     }
-  }
-  if (needRebuild) {
-    __buildClusterProfiles(obsClusters);
-    if (!__state.frameWorkSeeded) __seedFrameWorkPrior();
-  }
-}
 
-function __updateThermalState(obs, dt) {
-  const th = obs.thermal;
-  const headroom = __clamp(th?.thermalHeadroom ?? 1.0, 0, 1);
-  const capRatio = __clamp(th?.thermalCapRatio ?? 1.0, 0, 1);
-  const tCore = typeof th?.tCoreC === 'number' && Number.isFinite(th.tCoreC) ? th.tCoreC : 30;
-  const tSkin = typeof th?.tSkinC === 'number' && Number.isFinite(th.tSkinC) ? th.tSkinC : 25;
+    if (soc.thermal) {
+      const th = soc.thermal;
+      const cfg = state.thermalCfg;
+      if (isFiniteNum(th.tEnvDefaultC)) cfg.tEnvDefaultC = th.tEnvDefaultC;
+      if (isPosNum(th.cCoreJPerK)) cfg.cCoreJPerK = th.cCoreJPerK;
+      if (isPosNum(th.cSkinJPerK)) cfg.cSkinJPerK = th.cSkinJPerK;
+      if (isPosNum(th.rCoreToSkinKPerW)) cfg.rCoreToSkinKPerW = th.rCoreToSkinKPerW;
+      if (isPosNum(th.rSkinToEnvNomKPerW)) cfg.rSkinToEnvNomKPerW = th.rSkinToEnvNomKPerW;
+      if (isFiniteNum(th.leakageBetaPerK) && th.leakageBetaPerK >= 0) cfg.leakageBetaPerK = th.leakageBetaPerK;
+      if (isFiniteNum(th.tCoreSoftThrottleC)) cfg.tCoreSoftThrottleC = th.tCoreSoftThrottleC;
+      if (isFiniteNum(th.tCoreHardThrottleC)) cfg.tCoreHardThrottleC = th.tCoreHardThrottleC;
+      if (isFiniteNum(th.tSkinSoftThrottleC)) cfg.tSkinSoftThrottleC = th.tSkinSoftThrottleC;
+      if (isFiniteNum(th.tSkinHardThrottleC)) cfg.tSkinHardThrottleC = th.tSkinHardThrottleC;
+      if (isPosNum(th.minThrottleRatio)) cfg.minThrottleRatio = clamp(th.minThrottleRatio, 0.05, 1.0);
+      state.rSaEstKPerW = cfg.rSkinToEnvNomKPerW;
+      state.hasExactThermal =
+        isPosNum(th.cCoreJPerK) &&
+        isPosNum(th.cSkinJPerK) &&
+        isPosNum(th.rCoreToSkinKPerW) &&
+        isPosNum(th.rSkinToEnvNomKPerW) &&
+        isFiniteNum(th.tCoreSoftThrottleC) &&
+        isFiniteNum(th.tSkinSoftThrottleC);
+    }
 
-  if (!__state.initializedThermal) {
-    __state.initializedThermal = true;
-    __state.startTCore = tCore;
-    __state.startTSkin = tSkin;
-    __state.prevTCore = tCore;
-    __state.prevTSkin = tSkin;
-    __state.prevHeadroom = headroom;
-    __state.emaDCore = 0;
-    __state.emaDSkin = 0;
-    __state.emaDHeadroom = 0;
-    __state.thermalPressure = 1 - headroom;
-    return headroom;
-  }
+    let anyExactPower = true;
+    for (let i = 0; i < soc.clusters.length; i++) {
+      const rc = soc.clusters[i];
+      if (!rc) continue;
+      const id = String(rc.id);
+      const tier = typeof rc.tier === 'string' && TIERS_IPC_FALLBACK[rc.tier] ? rc.tier : 'mid';
+      const rawOpps = Array.isArray(rc.opps) ? rc.opps : [];
+      const oppRecords = [];
+      let clusterExactPower = rawOpps.length > 0;
 
-  const dCore = __clamp((tCore - __state.prevTCore) / dt, -1.5, 1.5);
-  const dSkin = __clamp((tSkin - __state.prevTSkin) / dt, -0.1, 0.1);
-  const dHeadroom = __clamp((headroom - __state.prevHeadroom) / dt, -0.05, 0.05);
+      for (let j = 0; j < rawOpps.length; j++) {
+        const o = rawOpps[j];
+        if (!o || !isPosNum(o.freqMhz)) continue;
+        const hasDyn = isFiniteNum(o.dynamicPowerMw) && o.dynamicPowerMw >= 0;
+        const hasV = isPosNum(o.voltageMv);
+        if (!hasDyn) clusterExactPower = false;
+        oppRecords.push({
+          freqMhz: o.freqMhz,
+          voltageMv: hasV ? o.voltageMv : 0,
+          dynamicPowerMw: hasDyn ? o.dynamicPowerMw : 0,
+          capacity: isPosNum(o.capacity) ? o.capacity : 0,
+        });
+      }
 
-  const aFast = 1 - Math.exp(-dt / 10);
-  const aSlow = 1 - Math.exp(-dt / 45);
-  __state.emaDCore += (dCore - __state.emaDCore) * aFast;
-  __state.emaDHeadroom += (dHeadroom - __state.emaDHeadroom) * aFast;
-  __state.emaDSkin += (dSkin - __state.emaDSkin) * aSlow;
+      if (oppRecords.length === 0) continue;
+      oppRecords.sort((a, b) => a.freqMhz - b.freqMhz);
 
-  __state.prevTCore = tCore;
-  __state.prevTSkin = tSkin;
-  __state.prevHeadroom = headroom;
+      const dedup = [oppRecords[0]];
+      for (let j = 1; j < oppRecords.length; j++) {
+        if (oppRecords[j].freqMhz !== dedup[dedup.length - 1].freqMhz) {
+          dedup.push(oppRecords[j]);
+        }
+      }
 
-  // Lookahead against fast junction pulse waves + slow skin buildup (ambient-invariant)
-  const lookaheadWeight = headroom < 0.80 ? 48 : 22;
-  const projHeadroom = __clamp(
-    headroom + Math.min(0, __state.emaDHeadroom) * lookaheadWeight - Math.max(0, __state.emaDCore - 0.12) * 0.22,
-    0,
-    1
-  );
-  const skinRise = Math.max(0, tSkin - __state.startTSkin);
-  const pSkinTrend = __clamp(
-    Math.max(0, __state.emaDSkin * 16) + Math.max(0, (skinRise - 9) * 0.025),
-    0,
-    0.32
-  );
-  const pInstant = 1 - headroom;
-  const pProj = 1 - projHeadroom;
-  const pCap = __clamp((1 - capRatio) * 1.45, 0, 1);
+      const sortedFreqs = dedup.map((o) => o.freqMhz);
+      const oppByFreq = new Map();
+      for (let j = 0; j < dedup.length; j++) {
+        oppByFreq.set(dedup[j].freqMhz, dedup[j]);
+      }
 
-  const rawPressure = __clamp(
-    Math.max(pInstant * 0.88, pProj * 0.94, pCap) + pSkinTrend * 0.25,
-    0,
-    1
-  );
+      const vNomIdx = Math.floor(dedup.length * 0.5);
+      const vNomMv = dedup[vNomIdx].voltageMv > 0 ? dedup[vNomIdx].voltageMv : 0;
+      const minVoltageMv = dedup[0].voltageMv > 0 ? dedup[0].voltageMv : vNomMv;
+      const ipcFactor = isPosNum(rc.ipcFactor) ? rc.ipcFactor : TIERS_IPC_FALLBACK[tier];
+      const dvfsTransitionUs = isFiniteNum(rc.dvfsTransitionUs) && rc.dvfsTransitionUs >= 0
+        ? rc.dvfsTransitionUs
+        : 60;
+      const idlePowerMw = isFiniteNum(rc.idlePowerMw) && rc.idlePowerMw >= 0 ? rc.idlePowerMw : 0;
+      const leakageBaseMw = isFiniteNum(rc.leakageBaseMw) && rc.leakageBaseMw >= 0 ? rc.leakageBaseMw : 0;
+      const coreCount = isPosNum(rc.coreCount) ? rc.coreCount : 1;
 
-  // Asymmetric smoothing: react swiftly to spikes, recover smoothly to stop oscillation
-  const alpha = rawPressure > __state.thermalPressure ? 0.28 : 0.055;
-  __state.thermalPressure += (rawPressure - __state.thermalPressure) * alpha;
-  return headroom;
-}
+      if (!clusterExactPower) anyExactPower = false;
 
-function __updateTaskAndFrameTracking(obs, obsClusterById) {
-  const seenTaskIds = new Set();
-  const activeFrameKeys = new Set();
-  const tasks = obs.tasks;
-
-  for (let i = 0; i < tasks.length; i++) {
-    const t = tasks[i];
-    seenTaskIds.add(t.id);
-    const isCrit = Boolean(t.isFrameCritical || t.kind === 'ui_frame' || t.kind === 'render_frame');
-    const prevRec = __state.taskTracker.get(t.id);
-
-    if (!prevRec) {
-      const refProfile = __state.clustersByPerf[0];
-      const initSpeed = refProfile ? refProfile.sweetRate : 1.0;
-      const rec = {
-        id: t.id,
-        kind: t.kind,
-        isCrit,
-        frameId: t.frameId,
-        deadlineMs: t.deadlineMs,
-        arrivalMs: t.arrivalMs,
-        lastRuntimeMs: t.runtimeMs,
-        accWork: Math.max(0, t.runtimeMs) * initSpeed,
+      const minFreqMhz = sortedFreqs[0];
+      const maxFreqMhz = sortedFreqs[sortedFreqs.length - 1];
+      const prof = {
+        id,
+        tier,
+        coreCount,
+        ipcFactor,
+        sortedFreqs,
+        oppByFreq,
+        minFreqMhz,
+        maxFreqMhz,
+        vNomMv,
+        minVoltageMv,
+        idlePowerMw,
+        leakageBaseMw,
+        dvfsTransitionUs,
+        downVotesNeeded: clamp(Math.round(dvfsTransitionUs / 45), 2, 6),
+        hasExactPower: clusterExactPower,
+        peakRate: (maxFreqMhz / 1000) * ipcFactor,
+        baseMinEpw: 0,
       };
-      __state.taskTracker.set(t.id, rec);
-    } else {
-      const dRun = Math.max(0, t.runtimeMs - prevRec.lastRuntimeMs);
-      if (dRun > 0) {
-        const lastAssign = __state.lastAssigned.get(t.id);
-        const clusterId = lastAssign?.clusterId ?? null;
-        const prof = clusterId !== null ? __state.clusterProfiles.get(clusterId) : null;
-        const obsC = clusterId !== null ? obsClusterById.get(clusterId) : null;
-        const freq = __isPosNum(obsC?.currentFreqMhz)
-          ? obsC.currentFreqMhz
-          : (__state.lastClusterFreq.get(clusterId) ?? prof?.sweetFreqMhz ?? 1000);
-        const speed = prof ? prof.ipcEst * (freq / 1000) : 1.0;
-        prevRec.accWork += dRun * speed;
+      prof.baseMinEpw = energyPerWork(prof, minFreqMhz, 45);
+      for (let j = 1; j < sortedFreqs.length; j++) {
+        const e = energyPerWork(prof, sortedFreqs[j], 45);
+        if (e < prof.baseMinEpw) prof.baseMinEpw = e;
       }
-      prevRec.lastRuntimeMs = t.runtimeMs;
-      prevRec.deadlineMs = t.deadlineMs;
+
+      state.clusterProfiles.set(id, prof);
+      state.clustersByPerf.push(prof);
+      state.clustersByEff.push(prof);
     }
 
-    if (isCrit) {
-      const fKey = t.frameId !== null ? `f:${t.frameId}` : `t:${t.id}`;
-      activeFrameKeys.add(fKey);
-      let fi = __state.frameInfoById.get(fKey);
-      if (!fi) {
-        const deadline =
-          t.deadlineMs !== null && Number.isFinite(t.deadlineMs)
-            ? t.deadlineMs
-            : t.arrivalMs + __state.estFrameBudgetMs;
-        fi = {
-          key: fKey,
+    state.hasSocProfile = state.clusterProfiles.size > 0;
+    state.hasExactPower = state.hasSocProfile && anyExactPower;
+    sortClusters();
+  }
+
+  function buildClusterProfilesFromObs(obsClusters) {
+    state.clusterProfiles.clear();
+    state.clustersByPerf = [];
+    state.clustersByEff = [];
+    state.hasSocProfile = false;
+    state.hasExactPower = false;
+    state.hasExactThermal = false;
+
+    for (let i = 0; i < obsClusters.length; i++) {
+      const oc = obsClusters[i];
+      if (!oc) continue;
+      const id = String(oc.id);
+      const tier = typeof oc.tier === 'string' && TIERS_IPC_FALLBACK[oc.tier] ? oc.tier : 'mid';
+      const sortedFreqs = sortedUniqueNums(oc.oppsMhz);
+      if (sortedFreqs.length === 0) continue;
+      const oppByFreq = new Map();
+      for (let j = 0; j < sortedFreqs.length; j++) {
+        oppByFreq.set(sortedFreqs[j], {
+          freqMhz: sortedFreqs[j],
+          voltageMv: 0,
+          dynamicPowerMw: 0,
+          capacity: 0,
+        });
+      }
+      const ipcFactor = TIERS_IPC_FALLBACK[tier];
+      const minFreqMhz = sortedFreqs[0];
+      const maxFreqMhz = sortedFreqs[sortedFreqs.length - 1];
+      const prof = {
+        id,
+        tier,
+        coreCount: 1,
+        ipcFactor,
+        sortedFreqs,
+        oppByFreq,
+        minFreqMhz,
+        maxFreqMhz,
+        vNomMv: 0,
+        minVoltageMv: 0,
+        idlePowerMw: 0,
+        leakageBaseMw: 0,
+        dvfsTransitionUs: 60,
+        downVotesNeeded: 2,
+        hasExactPower: false,
+        peakRate: (maxFreqMhz / 1000) * ipcFactor,
+        baseMinEpw: 1.0 / Math.max((maxFreqMhz / 1000) * ipcFactor, 1e-6),
+      };
+      state.clusterProfiles.set(id, prof);
+      state.clustersByPerf.push(prof);
+      state.clustersByEff.push(prof);
+    }
+    sortClusters();
+  }
+
+  function sortClusters() {
+    state.clustersByPerf.sort((a, b) => {
+      if (Math.abs(b.peakRate - a.peakRate) > 1e-6) return b.peakRate - a.peakRate;
+      if (b.maxFreqMhz !== a.maxFreqMhz) return b.maxFreqMhz - a.maxFreqMhz;
+      return a.id.localeCompare(b.id);
+    });
+    state.clustersByEff.sort((a, b) => {
+      if (Math.abs(a.baseMinEpw - b.baseMinEpw) > 1e-6) return a.baseMinEpw - b.baseMinEpw;
+      if (a.maxFreqMhz !== b.maxFreqMhz) return a.maxFreqMhz - b.maxFreqMhz;
+      return a.id.localeCompare(b.id);
+    });
+  }
+
+  function seedWorkPrior() {
+    const byPerf = state.clustersByPerf;
+    if (byPerf.length === 0) {
+      state.estUiWork = 2.0;
+      state.madUiWork = 0.25;
+      state.estRenderWork = 2.3;
+      state.madRenderWork = 0.28;
+      state.workPriorSeeded = false;
+      return;
+    }
+    const ref = byPerf.length >= 2 && byPerf[1].tier !== 'little' ? byPerf[1] : byPerf[0];
+    const midRate = workRatePerMs(ref, ref.sortedFreqs[Math.floor(ref.sortedFreqs.length * 0.5)]);
+    state.estUiWork = Math.max(0.5, midRate * 1.9);
+    state.madUiWork = state.estUiWork * 0.12;
+    state.estRenderWork = Math.max(0.6, midRate * 2.2);
+    state.madRenderWork = state.estRenderWork * 0.12;
+    state.workPriorSeeded = true;
+  }
+
+  function resetRuntimeState() {
+    state.prevTimeMs = -1;
+    state.thermalInit = false;
+    state.tEnvEstC = state.thermalCfg.tEnvDefaultC;
+    state.prevTCoreC = 30;
+    state.prevTSkinC = state.thermalCfg.tEnvDefaultC;
+    state.prevHeadroom = 1.0;
+    state.emaDCoreCPerMs = 0;
+    state.emaDSkinCPerMs = 0;
+    state.rSaEstKPerW = state.thermalCfg.rSkinToEnvNomKPerW;
+    state.skinWinStartMs = -1;
+    state.skinWinStartC = state.thermalCfg.tEnvDefaultC;
+    state.skinWinCoreSum = 0;
+    state.skinWinSkinSum = 0;
+    state.skinWinCount = 0;
+    state.smoothedBudgetMw = 1e6;
+    state.thermalPressure = 0;
+    state.bgAdmitCooldownUntilMs = 0;
+    state.lastClusterFreqMhz.clear();
+    state.downVoteCount.clear();
+    state.estFrameBudgetMs = 8.3333;
+    state.frameMissStreak = 0;
+    state.lastFrameClusterId = null;
+    state.lastFrameCoreId = null;
+    state.lastFrameActiveMs = -100;
+    state.frameInfoById.clear();
+    state.lastRenderCoreById = null;
+    state.taskTracker.clear();
+    state.lastAssigned.clear();
+    state.prevBgRunningIds.clear();
+    seedWorkPrior();
+  }
+
+  function reset(soc) {
+    buildClusterProfilesFromSoc(soc);
+    resetRuntimeState();
+  }
+
+  function updateThermalAndBudget(obs, dtMs) {
+    const th = obs.thermal;
+    const tCore = isFiniteNum(th?.tCoreC) ? th.tCoreC : 30;
+    const tSkin = isFiniteNum(th?.tSkinC) ? th.tSkinC : state.thermalCfg.tEnvDefaultC;
+    const headroom = clamp(isFiniteNum(th?.thermalHeadroom) ? th.thermalHeadroom : 1.0, 0, 1);
+    const capRatio = clamp(isFiniteNum(th?.thermalCapRatio) ? th.thermalCapRatio : 1.0, 0, 1);
+
+    if (!state.thermalInit) {
+      state.thermalInit = true;
+      state.tEnvEstC = clamp(tSkin, 10, 40);
+      state.prevTCoreC = tCore;
+      state.prevTSkinC = tSkin;
+      state.prevHeadroom = headroom;
+      state.skinWinStartMs = obs.timeMs;
+      state.skinWinStartC = tSkin;
+      state.skinWinCoreSum = tCore;
+      state.skinWinSkinSum = tSkin;
+      state.skinWinCount = 1;
+      state.thermalPressure = 1 - headroom;
+    } else {
+      if (tSkin < state.tEnvEstC) state.tEnvEstC = clamp(tSkin, 10, 40);
+
+      const dCore = clamp((tCore - state.prevTCoreC) / dtMs, -1.5, 1.5);
+      const dSkin = clamp((tSkin - state.prevTSkinC) / dtMs, -0.1, 0.1);
+      const aFast = 1 - Math.exp(-dtMs / 10);
+      const aSlow = 1 - Math.exp(-dtMs / 50);
+      state.emaDCoreCPerMs += (dCore - state.emaDCoreCPerMs) * aFast;
+      state.emaDSkinCPerMs += (dSkin - state.emaDSkinCPerMs) * aSlow;
+      state.prevTCoreC = tCore;
+      state.prevTSkinC = tSkin;
+      state.prevHeadroom = headroom;
+
+      // Online R_sa identification from 2-node RC skin equation over 45ms windows
+      if (state.hasExactThermal) {
+        state.skinWinCoreSum += tCore;
+        state.skinWinSkinSum += tSkin;
+        state.skinWinCount += 1;
+        const winMs = obs.timeMs - state.skinWinStartMs;
+        if (winMs >= 45) {
+          const avgCore = state.skinWinCoreSum / state.skinWinCount;
+          const avgSkin = state.skinWinSkinSum / state.skinWinCount;
+          const dtWinS = winMs / 1000;
+          const dSkinDt = (tSkin - state.skinWinStartC) / dtWinS;
+          const cfg = state.thermalCfg;
+          const pCS = (avgCore - avgSkin) / cfg.rCoreToSkinKPerW;
+          const pToEnv = pCS - cfg.cSkinJPerK * dSkinDt;
+          const skinRise = avgSkin - state.tEnvEstC;
+          if (skinRise >= 1.5 && pToEnv >= 0.15) {
+            const rSample = clamp(
+              skinRise / pToEnv,
+              cfg.rSkinToEnvNomKPerW * 0.35,
+              cfg.rSkinToEnvNomKPerW * 3.0
+            );
+            state.rSaEstKPerW += (rSample - state.rSaEstKPerW) * 0.08;
+          }
+          state.skinWinStartMs = obs.timeMs;
+          state.skinWinStartC = tSkin;
+          state.skinWinCoreSum = tCore;
+          state.skinWinSkinSum = tSkin;
+          state.skinWinCount = 1;
+        }
+      }
+    }
+
+    // Normalized thermal pressure fallback/guardrail
+    const pInstant = 1 - headroom;
+    const pCap = clamp((1 - capRatio) * 1.45, 0, 1);
+    const pLook = clamp(
+      pInstant + Math.max(0, state.emaDCoreCPerMs * 0.25) + Math.max(0, state.emaDSkinCPerMs * 14),
+      0,
+      1
+    );
+    const rawP = clamp(Math.max(pInstant, pLook, pCap), 0, 1);
+    state.thermalPressure += (rawP - state.thermalPressure) * (rawP > state.thermalPressure ? 0.30 : 0.06);
+
+    // Exact 2-node RC power budget (in mW)
+    if (state.hasExactThermal && state.hasExactPower) {
+      const cfg = state.thermalCfg;
+      const coreSpan = Math.max(2, cfg.tCoreHardThrottleC - cfg.tCoreSoftThrottleC);
+      const skinSpan = Math.max(1.5, cfg.tSkinHardThrottleC - cfg.tSkinSoftThrottleC);
+      const marginCore = clamp(coreSpan * 0.15, 1.4, 3.0);
+      const marginSkin = clamp(skinSpan * 0.12, 0.7, 1.8);
+      const tCoreTarget = cfg.tCoreSoftThrottleC - marginCore;
+      const tSkinTarget = cfg.tSkinSoftThrottleC - marginSkin;
+
+      const tauCore = Math.max(0.05, cfg.cCoreJPerK * cfg.rCoreToSkinKPerW);
+      const tauSkin = Math.max(1.0, cfg.cSkinJPerK * state.rSaEstKPerW);
+      const lookCoreS = clamp(tauCore * 0.30, 0.08, 0.50);
+      const lookSkinS = clamp(tauSkin * 0.15, 1.5, 12.0);
+
+      const pEquilCoreW = Math.max(0.25, (tCoreTarget - tSkin) / cfg.rCoreToSkinKPerW);
+      let pBudgetCoreW = pEquilCoreW + cfg.cCoreJPerK * (tCoreTarget - tCore) / lookCoreS;
+      // Gentle derivative damping against sudden fast pulse waves when already warm
+      if (headroom < 0.50 && state.emaDCoreCPerMs > 0.002) {
+        const dPenaltyW = cfg.cCoreJPerK * (state.emaDCoreCPerMs * 1000) * 0.22;
+        pBudgetCoreW -= Math.min(dPenaltyW, Math.max(0, pBudgetCoreW * 0.35));
+      }
+      pBudgetCoreW = Math.max(0.25, pBudgetCoreW);
+
+      const pEquilSkinW = Math.max(0.25, (tSkinTarget - state.tEnvEstC) / state.rSaEstKPerW);
+      const pBudgetSkinW = Math.max(
+        0.25,
+        pEquilSkinW + cfg.cSkinJPerK * (tSkinTarget - tSkin) / lookSkinS
+      );
+
+      let rawBudgetW = Math.min(pBudgetCoreW, pBudgetSkinW);
+      if (capRatio < 0.99) {
+        rawBudgetW *= clamp(capRatio * 0.92, 0.35, 1.0);
+      } else if (headroom < 0.16) {
+        rawBudgetW *= clamp(0.65 + headroom * 2.0, 0.45, 0.98);
+      }
+      const rawBudgetMw = rawBudgetW * 1000;
+
+      if (state.smoothedBudgetMw > 5e5) {
+        state.smoothedBudgetMw = rawBudgetMw;
+      } else {
+        const alpha = rawBudgetMw < state.smoothedBudgetMw ? 0.35 : 0.08;
+        state.smoothedBudgetMw += (rawBudgetMw - state.smoothedBudgetMw) * alpha;
+      }
+    }
+
+    return { tCore, tSkin, headroom, capRatio };
+  }
+
+  function updateTaskAndFrameTracking(obs, obsClusterById) {
+    const seenTaskIds = new Set();
+    const activeFrameKeys = new Set();
+    const tasks = obs.tasks;
+
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i];
+      seenTaskIds.add(t.id);
+      const isCrit = Boolean(t.isFrameCritical || t.kind === 'ui_frame' || t.kind === 'render_frame');
+      let rec = state.taskTracker.get(t.id);
+
+      if (!rec) {
+        const ref = state.clustersByPerf[0];
+        const initRate = ref ? workRatePerMs(ref, ref.sortedFreqs[Math.floor(ref.sortedFreqs.length * 0.5)]) : 1.0;
+        rec = {
+          id: t.id,
+          kind: t.kind,
+          isCrit,
           frameId: t.frameId,
           arrivalMs: t.arrivalMs,
-          deadlineMs: deadline,
-          lastSeenMs: obs.timeMs,
-          hasActiveUi: false,
-          hasActiveRender: false,
+          deadlineMs: t.deadlineMs,
+          lastRuntimeMs: t.runtimeMs,
+          accWork: Math.max(0, t.runtimeMs) * initRate,
         };
-        __state.frameInfoById.set(fKey, fi);
-        if (deadline - t.arrivalMs >= 4 && deadline - t.arrivalMs <= 34) {
-          __state.estFrameBudgetMs += ((deadline - t.arrivalMs) - __state.estFrameBudgetMs) * 0.15;
+        state.taskTracker.set(t.id, rec);
+      } else {
+        const dRun = Math.max(0, t.runtimeMs - rec.lastRuntimeMs);
+        if (dRun > 0) {
+          const lastA = state.lastAssigned.get(t.id);
+          const cid = lastA ? lastA.clusterId : null;
+          const prof = cid !== null ? state.clusterProfiles.get(cid) : null;
+          const oc = cid !== null ? obsClusterById.get(cid) : null;
+          const freq = oc && isPosNum(oc.currentFreqMhz)
+            ? oc.currentFreqMhz
+            : (state.lastClusterFreqMhz.get(cid) ?? prof?.minFreqMhz ?? 1000);
+          const rate = prof ? workRatePerMs(prof, freq) : 1.0;
+          rec.accWork += dRun * rate;
+        }
+        rec.lastRuntimeMs = t.runtimeMs;
+        rec.deadlineMs = t.deadlineMs;
+      }
+
+      if (isCrit) {
+        const fKey = t.frameId !== null ? `f:${t.frameId}` : `t:${t.id}`;
+        activeFrameKeys.add(fKey);
+        let fi = state.frameInfoById.get(fKey);
+        if (!fi) {
+          const dl = isFiniteNum(t.deadlineMs) ? t.deadlineMs : t.arrivalMs + state.estFrameBudgetMs;
+          fi = {
+            firstArrivalMs: t.arrivalMs,
+            deadlineMs: dl,
+            lastSeenMs: obs.timeMs,
+            settled: false,
+          };
+          state.frameInfoById.set(fKey, fi);
+          // Only update frame budget from ui_frame / fresh frame start (never from render_frame spawn!)
+          if (t.kind !== 'render_frame') {
+            const span = dl - t.arrivalMs;
+            if (span >= 4 && span <= 34) {
+              state.estFrameBudgetMs += (span - state.estFrameBudgetMs) * 0.2;
+            }
+          }
+        } else {
+          if (t.arrivalMs < fi.firstArrivalMs) fi.firstArrivalMs = t.arrivalMs;
+          if (isFiniteNum(t.deadlineMs)) fi.deadlineMs = t.deadlineMs;
+          fi.lastSeenMs = obs.timeMs;
+          fi.settled = false;
         }
       }
-      fi.lastSeenMs = obs.timeMs;
-      if (t.deadlineMs !== null && Number.isFinite(t.deadlineMs)) fi.deadlineMs = t.deadlineMs;
-      fi.hasActiveUi = fi.hasActiveUi || t.kind === 'ui_frame';
-      fi.hasActiveRender = fi.hasActiveRender || t.kind === 'render_frame';
     }
-  }
 
-  // Finalize finished tasks and update normalized frame-work EMAs
-  for (const [tid, rec] of __state.taskTracker.entries()) {
-    if (!seenTaskIds.has(tid)) {
-      if (rec.isCrit && rec.accWork > 0.05) {
-        const clampedWork = __clamp(rec.accWork, 0.25, 80);
-        if (rec.kind === 'ui_frame') {
-          const a = clampedWork > __state.estUiWork ? 0.42 : 0.14;
-          __state.estUiWork += (clampedWork - __state.estUiWork) * a;
-        } else if (rec.kind === 'render_frame') {
-          const a = clampedWork > __state.estRenderWork ? 0.42 : 0.14;
-          __state.estRenderWork += (clampedWork - __state.estRenderWork) * a;
+    // Update work-unit EWMA + MAD upon task completion
+    for (const [tid, rec] of state.taskTracker.entries()) {
+      if (!seenTaskIds.has(tid)) {
+        if (rec.isCrit && rec.accWork > 0.08) {
+          const w = clamp(rec.accWork, 0.2, 100);
+          if (rec.kind === 'ui_frame') {
+            const err = Math.abs(w - state.estUiWork);
+            const a = w > state.estUiWork ? 0.38 : 0.14;
+            state.estUiWork += (w - state.estUiWork) * a;
+            state.madUiWork += (err - state.madUiWork) * 0.20;
+          } else if (rec.kind === 'render_frame') {
+            const err = Math.abs(w - state.estRenderWork);
+            const a = w > state.estRenderWork ? 0.38 : 0.14;
+            state.estRenderWork += (w - state.estRenderWork) * a;
+            state.madRenderWork += (err - state.madRenderWork) * 0.20;
+          }
+        }
+        state.taskTracker.delete(tid);
+        state.lastAssigned.delete(tid);
+      }
+    }
+
+    // Evaluate jank streak after 1-tick handoff grace (prevents UI->Render gap false alarm)
+    for (const [fKey, fi] of state.frameInfoById.entries()) {
+      if (!activeFrameKeys.has(fKey)) {
+        if (!fi.settled && obs.timeMs - fi.lastSeenMs >= (obs.tickMs || 1) * 1.5) {
+          const doneAt = fi.lastSeenMs + (obs.tickMs || 1);
+          if (doneAt > fi.deadlineMs + 0.05) {
+            state.frameMissStreak = Math.min(4, state.frameMissStreak + 1);
+          } else {
+            state.frameMissStreak = Math.max(0, state.frameMissStreak - 0.5);
+          }
+          fi.settled = true;
+        }
+        if (obs.timeMs - fi.lastSeenMs > 28) {
+          state.frameInfoById.delete(fKey);
         }
       }
-      __state.taskTracker.delete(tid);
-      __state.lastAssigned.delete(tid);
     }
   }
 
-  // Check completed frames for jank streak tracking
-  for (const [fKey, fi] of __state.frameInfoById.entries()) {
-    if (!activeFrameKeys.has(fKey)) {
-      const doneAt = (__state.prevTimeMs >= 0 ? __state.prevTimeMs : obs.timeMs) + (obs.tickMs || 1);
-      if (doneAt > fi.deadlineMs + 0.05) {
-        __state.frameMissStreak = Math.min(4, __state.frameMissStreak + 1);
-      } else {
-        __state.frameMissStreak = Math.max(0, __state.frameMissStreak - 0.5);
-      }
-      if (obs.timeMs - fi.lastSeenMs > 25) {
-        __state.frameInfoById.delete(fKey);
-      } else {
-        fi.hasActiveUi = false;
-        fi.hasActiveRender = false;
-      }
-    }
-  }
-
-  // Keep affinity map bounded
-  if (__state.frameCoreById.size > 48) {
-    const firstKey = __state.frameCoreById.keys().next().value;
-    __state.frameCoreById.delete(firstKey);
-  }
-}
-
-function __computeBgCap(totalCores, headroom, timeMs) {
-  const p = __state.thermalPressure;
-  let desired;
-  if (headroom < 0.10 || p >= 0.88) {
-    desired = 0;
-  } else if (p >= 0.75) {
-    desired = headroom < 0.16 && __state.emaDCore > 0.05 ? 0 : 1;
-  } else if (p >= 0.58) {
-    desired = Math.max(1, Math.floor(totalCores * 0.30));
-  } else if (p >= 0.42) {
-    desired = Math.max(1, Math.floor(totalCores * 0.50));
-  } else if (p >= 0.25) {
-    desired = Math.max(1, Math.floor(totalCores * 0.75));
-  } else {
-    desired = totalCores;
-  }
-
-  if (desired < __state.bgCapCurrent) {
-    __state.bgCapCurrent = desired;
-    __state.bgCapCooldownUntilMs = timeMs + 12;
-  } else if (desired > __state.bgCapCurrent && timeMs >= __state.bgCapCooldownUntilMs) {
-    __state.bgCapCurrent = Math.min(desired, __state.bgCapCurrent + 1);
-    __state.bgCapCooldownUntilMs = timeMs + 8;
-  }
-  return __state.bgCapCurrent;
-}
-
-function __estimateCriticalReqPerf(task, obs, activeRenderFrameIds) {
-  const rec = __state.taskTracker.get(task.id);
-  const accWork = rec ? rec.accWork : 0;
-  const budget = __state.estFrameBudgetMs;
-  const deadline =
-    task.deadlineMs !== null && Number.isFinite(task.deadlineMs)
+  function estimateCriticalNeed(task, obs, activeRenderFrameIds) {
+    const rec = state.taskTracker.get(task.id);
+    const accWork = rec ? rec.accWork : 0;
+    const fKey = task.frameId !== null ? `f:${task.frameId}` : `t:${task.id}`;
+    const fi = state.frameInfoById.get(fKey);
+    const budget = state.estFrameBudgetMs;
+    const frameStartMs = fi ? fi.firstArrivalMs : task.arrivalMs;
+    const deadlineMs = isFiniteNum(task.deadlineMs)
       ? task.deadlineMs
-      : task.arrivalMs + budget;
-  const remTimeMs = deadline - obs.timeMs;
+      : (fi ? fi.deadlineMs : frameStartMs + budget);
+    const remTimeMs = deadlineMs - obs.timeMs;
 
-  const isUi = task.kind === 'ui_frame';
-  const hasPairedRender =
-    task.frameId !== null && activeRenderFrameIds.has(task.frameId);
-  const missMargin = 1 + 0.14 * __state.frameMissStreak;
+    const missBoost = 1 + 0.12 * state.frameMissStreak;
+    // Upper-quantile work estimate (absorbs ±8% workload perturbation cleanly)
+    const uiExpected = (state.estUiWork + 0.85 * state.madUiWork) * missBoost;
+    const renderExpected = (state.estRenderWork + 0.85 * state.madRenderWork) * missBoost;
 
-  let estSelfRem;
-  let estTotalRem;
-  if (isUi) {
-    const expected = __state.estUiWork * missMargin;
-    estSelfRem = Math.max(expected - accWork, expected * 0.22);
-    estTotalRem = hasPairedRender ? estSelfRem : estSelfRem + __state.estRenderWork * missMargin;
-  } else if (task.kind === 'render_frame') {
-    const expected = __state.estRenderWork * missMargin;
-    estSelfRem = Math.max(expected - accWork, expected * 0.22);
-    estTotalRem = estSelfRem;
-  } else {
-    const expected = (__state.estUiWork + __state.estRenderWork) * 0.55 * missMargin;
-    estSelfRem = Math.max(expected - accWork, expected * 0.25);
-    estTotalRem = estSelfRem;
-  }
-
-  // Smooth pacing window (~68% of budget) for low MAD(Δft), switch to rescue if tight
-  const elapsed = Math.max(0, obs.timeMs - task.arrivalMs);
-  const idealFinishFromNow =
-    Math.max(budget * (0.68 - 0.04 * __state.frameMissStreak), 4.0) - elapsed;
-
-  let reqPerf;
-  if (remTimeMs <= 2.9 || __state.frameMissStreak >= 2 || idealFinishFromNow <= 1.2) {
-    // Deadline rescue
-    const safeRem = Math.max(0.55, remTimeMs * 0.72);
-    reqPerf = estTotalRem / safeRem;
-  } else {
-    const targetRem = __clamp(idealFinishFromNow, 1.4, Math.max(1.4, remTimeMs * 0.80));
-    reqPerf = estTotalRem / targetRem;
-  }
-
-  // If task has already executed significantly beyond normal, nudge upward
-  if (task.runtimeMs > budget * 0.45 && accWork > 0.1) {
-    reqPerf = Math.max(reqPerf, (estSelfRem / Math.max(0.8, remTimeMs * 0.65)) * 1.15);
-  }
-  return { reqPerf, remTimeMs, isRescue: remTimeMs <= 2.6 || __state.frameMissStreak >= 2 };
-}
-
-function __pickFreeCoreForCritical(
-  task,
-  reqPerf,
-  isRescue,
-  freeCores,
-  coreById,
-  obsClusterById,
-  clusterActiveRoles
-) {
-  const prefCoreId =
-    (task.prevCoreId !== null && freeCores.has(task.prevCoreId) ? task.prevCoreId : null) ??
-    (task.frameId !== null ? __state.frameCoreById.get(task.frameId) : null) ??
-    __state.lastFrameCoreId;
-  const prefCore = prefCoreId !== null ? coreById.get(prefCoreId) : null;
-  const prefClusterId = prefCore ? prefCore.clusterId : __state.lastFrameClusterId;
-
-  let bestCore = null;
-  let bestScore = Infinity;
-
-  for (const cid of freeCores) {
-    const core = coreById.get(cid);
-    const prof = __state.clusterProfiles.get(core.clusterId);
-    const obsC = obsClusterById.get(core.clusterId);
-    if (!prof || !obsC) continue;
-
-    const legal = __getLegalOpps(prof, obsC.maxAllowedFreqMhz);
-    const maxLegalOpp = legal[legal.length - 1];
-    const maxLegalRate = prof.ipcEst * (maxLegalOpp / 1000);
-    const canMeet = maxLegalRate >= reqPerf;
-
-    let score = 0;
-    if (!canMeet) {
-      // Heavy penalty if cluster cannot satisfy required rate even at max legal OPP
-      score += 400 + (reqPerf - maxLegalRate) * 260;
+    let estSelfRem;
+    let estTotalRem;
+    if (task.kind === 'ui_frame') {
+      estSelfRem = Math.max(uiExpected - accWork, uiExpected * 0.20);
+      const hasRenderNow = task.frameId !== null && activeRenderFrameIds.has(task.frameId);
+      estTotalRem = hasRenderNow ? estSelfRem : estSelfRem + renderExpected;
+    } else if (task.kind === 'render_frame') {
+      estSelfRem = Math.max(renderExpected - accWork, renderExpected * 0.20);
+      estTotalRem = estSelfRem;
     } else {
-      const targetOpp = __ceilOpp(legal, (reqPerf / prof.ipcEst) * 1000);
-      const frac = targetOpp / Math.max(prof.maxOpp, 1);
-      // Approximate energy cost per work: superlinear above sweet spot
-      const overSweet = Math.max(0, targetOpp - prof.sweetFreqMhz) / Math.max(prof.maxOpp, 1);
-      score += 20 + frac * 18 + overSweet * overSweet * 95;
-      // Mild preference against putting frames on weakest cluster when stronger exist
-      if (__state.clustersByPerf.length > 1 && prof.tier === 'little' && !isRescue) {
-        score += 36;
+      const both = (uiExpected + renderExpected) * 0.52;
+      estSelfRem = Math.max(both - accWork, both * 0.22);
+      estTotalRem = estSelfRem;
+    }
+
+    // Align UI + Render toward a steady pacing finish fraction (~0.70 of budget -> tight MAD(Δft))
+    const targetFrac = clamp(0.70 - 0.04 * state.frameMissStreak, 0.56, 0.72);
+    const idealFinishFromNow = (frameStartMs + budget * targetFrac) - obs.timeMs;
+    const isRescue = remTimeMs <= 2.7 || state.frameMissStreak >= 2 || accWork > uiExpected * 1.1 && task.kind === 'ui_frame';
+
+    let reqRate;
+    if (isRescue || idealFinishFromNow <= 1.2) {
+      reqRate = estTotalRem / Math.max(0.55, remTimeMs * 0.74);
+    } else {
+      const targetRem = clamp(idealFinishFromNow, 1.35, Math.max(1.35, remTimeMs * 0.82));
+      reqRate = estTotalRem / targetRem;
+    }
+
+    return { estTotalRem, remTimeMs, reqRate, isRescue };
+  }
+
+  function pickCoreForCritical(
+    task,
+    need,
+    freeCores,
+    coreById,
+    obsClusterById,
+    clusterRoles,
+    clusterPlanFreq,
+    tCore
+  ) {
+    const ownPrev = task.prevCoreId;
+    const fallbackCore = task.kind === 'render_frame' && state.lastRenderCoreById !== null
+      ? state.lastRenderCoreById
+      : state.lastFrameCoreId;
+    const prefCoreId = (ownPrev !== null && coreById.has(ownPrev)) ? ownPrev : fallbackCore;
+    const prefClusterId = prefCoreId !== null && coreById.has(prefCoreId)
+      ? String(coreById.get(prefCoreId).clusterId)
+      : state.lastFrameClusterId;
+
+    let best = null;
+    let bestScore = Infinity;
+
+    for (const cid of freeCores) {
+      const core = coreById.get(cid);
+      const cId = String(core.clusterId);
+      const prof = state.clusterProfiles.get(cId);
+      const oc = obsClusterById.get(cId);
+      if (!prof || !oc) continue;
+
+      const legal = getLegalOppsMhz(prof, oc.maxAllowedFreqMhz);
+      const migUs = (prefCoreId !== null && cid === prefCoreId)
+        ? 0
+        : (prefClusterId !== null && cId === prefClusterId ? state.migIntraUs : state.migInterUs);
+      const remTimeEff = Math.max(0.45, need.isRescue ? need.remTimeMs * 0.74 : need.remTimeMs * 0.78);
+      const adjRate = need.reqRate + ((migUs / 1000) * need.reqRate) / remTimeEff;
+      const reqFreq = (adjRate / prof.ipcFactor) * 1000;
+      const maxLegalFreq = legal[legal.length - 1];
+      const maxLegalRate = workRatePerMs(prof, maxLegalFreq);
+
+      let score = 0;
+      let targetFreq = maxLegalFreq;
+      if (maxLegalRate < adjRate) {
+        score += 1000 + (adjRate - maxLegalRate) * 450;
+      } else {
+        targetFreq = ceilVal(legal, reqFreq);
+        const targetRate = workRatePerMs(prof, targetFreq);
+        // Estimate true energy cost per work at current junction temp
+        const epw = energyPerWork(prof, targetFreq, tCore);
+        if (prof.hasExactPower) {
+          score += epw * 0.25;
+        } else {
+          const frac = targetFreq / Math.max(prof.maxFreqMhz, 1);
+          score += 20 + frac * 45 + Math.max(0, frac - 0.55) * 90;
+        }
+        // Favor having headroom to absorb mid-frame spikes
+        if ((maxLegalRate - adjRate) / Math.max(adjRate, 0.2) < 0.16) score += 24;
+        // Mild avoidance of weak little cluster unless strongly cheapest and uncontended
+        if (state.clustersByPerf.length > 1 && prof.tier === 'little' && !need.isRescue && targetFreq > prof.maxFreqMhz * 0.80) {
+          score += 32;
+        }
+        // Bonus if cluster is already planned high for another critical task (shared rail!)
+        const alreadyPlan = clusterPlanFreq.get(cId);
+        if (alreadyPlan && alreadyPlan >= targetFreq) score -= 18;
+        if (targetRate < need.reqRate) score += 40;
       }
-      // Prefer headroom on cluster if we suddenly need to boost mid-frame
-      const headroomFrac = (maxLegalRate - reqPerf) / Math.max(reqPerf, 0.2);
-      if (headroomFrac < 0.18) score += 28;
-    }
 
-    // Strong migration-avoidance bonus for exact core / same cluster
-    if (prefCoreId !== null && cid === prefCoreId) {
-      score -= 32;
-    } else if (prefClusterId !== null && core.clusterId === prefClusterId) {
-      score -= 18;
-    }
+      // Migration cost penalty scaled linearly with actual migrationCostUs
+      score += migUs * 0.22;
+      // Avoid core currently holding bg_compute when another clean core exists on same cluster
+      if (core.activeTaskId !== null && state.prevBgRunningIds.has(core.activeTaskId)) {
+        score += 6;
+      }
+      const roles = clusterRoles.get(cId);
+      if (roles && roles.bg > 0) score += 16;
 
-    // Avoid sharing cluster with already-assigned background tasks
-    const roles = clusterActiveRoles.get(core.clusterId);
-    if (roles && roles.bg > 0) score += 14;
-
-    if (score < bestScore) {
-      bestScore = score;
-      bestCore = core;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { core, targetFreq };
+      }
     }
+    return best;
   }
-  return bestCore;
-}
 
-function __pickFreeCoreForBurst(
-  task,
-  freeCores,
-  coreById,
-  obsClusterById,
-  clusterActiveRoles
-) {
-  const prefCoreId = task.prevCoreId;
-  const prefClusterId =
-    prefCoreId !== null && coreById.has(prefCoreId) ? coreById.get(prefCoreId).clusterId : null;
-  const fastestClusterId = __state.clustersByPerf[0]?.id ?? null;
-  const hasNonLittle = __state.clustersByPerf.some((c) => c.tier !== 'little');
+  function pickCoreForBurst(
+    task,
+    freeCores,
+    coreById,
+    obsClusterById,
+    clusterRoles,
+    clusterPlanFreq,
+    tCore,
+    headroom
+  ) {
+    const prefCoreId = task.prevCoreId;
+    const prefClusterId = prefCoreId !== null && coreById.has(prefCoreId)
+      ? String(coreById.get(prefCoreId).clusterId)
+      : null;
+    const hasNonLittle = state.clustersByPerf.some((c) => c.tier !== 'little');
+    const fastestId = state.clustersByPerf[0]?.id ?? null;
 
-  let bestCore = null;
-  let bestScore = Infinity;
+    let best = null;
+    let bestScore = Infinity;
 
-  for (const cid of freeCores) {
-    const core = coreById.get(cid);
-    const prof = __state.clusterProfiles.get(core.clusterId);
-    const obsC = obsClusterById.get(core.clusterId);
-    if (!prof || !obsC) continue;
+    for (const cid of freeCores) {
+      const core = coreById.get(cid);
+      const cId = String(core.clusterId);
+      const prof = state.clusterProfiles.get(cId);
+      const oc = obsClusterById.get(cId);
+      if (!prof || !oc) continue;
 
-    const legal = __getLegalOpps(prof, obsC.maxAllowedFreqMhz);
-    const maxLegalRate = prof.ipcEst * (legal[legal.length - 1] / 1000);
-    const roles = clusterActiveRoles.get(core.clusterId);
+      const legal = getLegalOppsMhz(prof, oc.maxAllowedFreqMhz);
+      const maxLegalRate = workRatePerMs(prof, legal[legal.length - 1]);
+      const roles = clusterRoles.get(cId);
 
-    // Balance fast completion (p90) against thermal/cluster isolation
-    let score = 100 - maxLegalRate * 16;
-    if (hasNonLittle && prof.tier === 'little') score += 65;
-    if (__state.thermalPressure > 0.55 && core.clusterId === fastestClusterId && __state.clustersByPerf.length >= 2) {
-      score += 18; // save hottest prime rail when warm if mid/big is free
+      // Balance fast p90 completion against power & thermal stress
+      let score = 120 - maxLegalRate * 22;
+      if (hasNonLittle && prof.tier === 'little') score += 75;
+      if (headroom < 0.35 && cId === fastestId && state.clustersByPerf.length >= 2) {
+        score += 22;
+      }
+      // Bonus if joining an already-boosted frame cluster with spare core (zero extra DVFS ramp!)
+      if (roles && roles.frame > 0 && headroom > 0.25 && clusterPlanFreq.has(cId)) {
+        score -= 16;
+      }
+      if (prof.hasExactPower && headroom < 0.45) {
+        const midF = legal[Math.floor(legal.length * 0.7)];
+        score += energyPerWork(prof, midF, tCore) * 0.04;
+      }
+
+      const migUs = (prefCoreId !== null && cid === prefCoreId)
+        ? 0
+        : (prefClusterId !== null && cId === prefClusterId ? state.migIntraUs : state.migInterUs);
+      score += migUs * 0.20;
+
+      if (score < bestScore) {
+        bestScore = score;
+        best = core;
+      }
     }
-    if (roles && roles.bg > 0) score += 20;
-    if (roles && roles.frame > 0) score += 8; // mild preference for clean rail unless shared cluster avoids migration
-
-    if (prefCoreId !== null && cid === prefCoreId) score -= 34;
-    else if (prefClusterId !== null && core.clusterId === prefClusterId) score -= 18;
-
-    if (score < bestScore) {
-      bestScore = score;
-      bestCore = core;
-    }
+    return best;
   }
-  return bestCore;
-}
 
-function __pickFreeCoreForLowPrio(
-  task,
-  kind,
-  freeCores,
-  coreById,
-  clusterActiveRoles
-) {
-  const prefCoreId = task.prevCoreId;
-  const prefClusterId =
-    prefCoreId !== null && coreById.has(prefCoreId) ? coreById.get(prefCoreId).clusterId : null;
-  const fastestClusterId = __state.clustersByPerf[0]?.id ?? null;
-  const effRank = new Map();
-  for (let i = 0; i < __state.clustersByEff.length; i++) {
-    effRank.set(__state.clustersByEff[i].id, i);
-  }
-  const hasMultipleClusters = __state.clustersByEff.length >= 2;
-  const p = __state.thermalPressure;
+  function decide(obs) {
+    const coreAssignments = {};
+    const clusterFreqMhz = {};
 
-  let bestCore = null;
-  let bestScore = Infinity;
-
-  for (const cid of freeCores) {
-    const core = coreById.get(cid);
-    const prof = __state.clusterProfiles.get(core.clusterId);
-    if (!prof) continue;
-    const rank = effRank.get(core.clusterId) ?? 0;
-    const roles = clusterActiveRoles.get(core.clusterId);
-
-    // Strictly avoid polluting boosted frame/burst clusters under DVFS sharing
-    if (hasMultipleClusters && roles && (roles.frame > 0 || roles.burst > 0)) {
-      continue;
-    }
-    // Under moderate+ thermal pressure, keep bg_compute off hottest prime cluster
-    if (hasMultipleClusters && kind === 'bg_compute' && p >= 0.35 && core.clusterId === fastestClusterId) {
-      continue;
+    if (!obs || !Array.isArray(obs.cores) || !Array.isArray(obs.clusters)) {
+      return { coreAssignments, clusterFreqMhz };
     }
 
-    let score = rank * 35;
-    if (hasMultipleClusters && core.clusterId === fastestClusterId) {
-      score += kind === 'bg_compute' ? 40 : 50;
+    if (state.prevTimeMs >= 0 && obs.timeMs < state.prevTimeMs) {
+      resetRuntimeState();
     }
-    // Slight preference to keep io_worker off prime and near eff cores
-    if (prefCoreId !== null && cid === prefCoreId) score -= 24;
-    else if (prefClusterId !== null && core.clusterId === prefClusterId) score -= 12;
 
-    if (score < bestScore) {
-      bestScore = score;
-      bestCore = core;
+    // Fallback if decide() was called before reset(soc)
+    if (state.clusterProfiles.size === 0) {
+      buildClusterProfilesFromObs(obs.clusters);
+      if (!state.workPriorSeeded) seedWorkPrior();
     }
-  }
-  return bestCore;
-}
 
-function decide(obs) {
-  const coreAssignments = {};
-  const clusterFreqMhz = {};
+    const dtMs = state.prevTimeMs >= 0
+      ? Math.max(obs.tickMs || 1, obs.timeMs - state.prevTimeMs)
+      : (obs.tickMs || 1);
+    const { tCore, headroom, capRatio } = updateThermalAndBudget(obs, dtMs);
 
-  if (!obs || !Array.isArray(obs.cores) || !Array.isArray(obs.clusters)) {
+    const coreById = new Map();
+    const freeCores = new Set();
+    const clusterCoreCounts = new Map();
+    for (let i = 0; i < obs.cores.length; i++) {
+      const c = obs.cores[i];
+      coreById.set(c.coreId, c);
+      freeCores.add(c.coreId);
+      coreAssignments[c.coreId] = null;
+      const cid = String(c.clusterId);
+      clusterCoreCounts.set(cid, (clusterCoreCounts.get(cid) ?? 0) + 1);
+    }
+
+    const obsClusterById = new Map();
+    const clusterRoles = new Map();
+    const clusterAssigned = new Map();
+    const clusterPlanFreq = new Map();
+    const clusterBgCapFreq = new Map();
+    const clusterLegalOpps = new Map();
+
+    for (let i = 0; i < obs.clusters.length; i++) {
+      const oc = obs.clusters[i];
+      const cid = String(oc.id);
+      obsClusterById.set(cid, oc);
+      clusterRoles.set(cid, { frame: 0, burst: 0, io: 0, bg: 0 });
+      clusterAssigned.set(cid, []);
+      const prof = state.clusterProfiles.get(cid);
+      const legal = prof ? getLegalOppsMhz(prof, oc.maxAllowedFreqMhz) : sortedUniqueNums(oc.oppsMhz);
+      clusterLegalOpps.set(cid, legal.length > 0 ? legal : [0]);
+    }
+
+    const tasks = Array.isArray(obs.tasks) ? obs.tasks : [];
+    updateTaskAndFrameTracking(obs, obsClusterById);
+
+    const critTasks = [];
+    const burstTasks = [];
+    const ioTasks = [];
+    const bgTasks = [];
+    const activeRenderFrameIds = new Set();
+
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i];
+      if (t.isFrameCritical || t.kind === 'ui_frame' || t.kind === 'render_frame') {
+        critTasks.push(t);
+        if (t.kind === 'render_frame' && t.frameId !== null) activeRenderFrameIds.add(t.frameId);
+      } else if (t.kind === 'interactive_burst') {
+        burstTasks.push(t);
+      } else if (t.kind === 'io_worker') {
+        ioTasks.push(t);
+      } else {
+        bgTasks.push(t);
+      }
+    }
+
+    // Priority ordering
+    critTasks.sort((a, b) => {
+      const da = isFiniteNum(a.deadlineMs) ? a.deadlineMs : a.arrivalMs + state.estFrameBudgetMs;
+      const db = isFiniteNum(b.deadlineMs) ? b.deadlineMs : b.arrivalMs + state.estFrameBudgetMs;
+      if (Math.abs(da - db) > 0.01) return da - db;
+      if (a.kind !== b.kind) {
+        if (a.kind === 'ui_frame') return -1;
+        if (b.kind === 'ui_frame') return 1;
+      }
+      return a.priority - b.priority || b.runnableMs - a.runnableMs;
+    });
+
+    burstTasks.sort((a, b) => {
+      const aHasDl = isFiniteNum(a.deadlineMs);
+      const bHasDl = isFiniteNum(b.deadlineMs);
+      if (aHasDl && bHasDl && Math.abs(a.deadlineMs - b.deadlineMs) > 0.01) {
+        return a.deadlineMs - b.deadlineMs;
+      }
+      if (aHasDl !== bHasDl) return aHasDl ? -1 : 1;
+      const waitA = Math.max(0, obs.timeMs - a.arrivalMs);
+      const waitB = Math.max(0, obs.timeMs - b.arrivalMs);
+      if (Math.abs(waitB - waitA) > 1.5) return waitB - waitA;
+      return a.priority - b.priority || a.id - b.id;
+    });
+
+    ioTasks.sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      const sa = (a.ioWaitRatio ?? 0) * 6 + Math.max(0, a.runnableMs - a.runtimeMs);
+      const sb = (b.ioWaitRatio ?? 0) * 6 + Math.max(0, b.runnableMs - b.runtimeMs);
+      return Math.abs(sb - sa) > 0.5 ? sb - sa : a.id - b.id;
+    });
+
+    // Background sort: stick to running tasks + gentle aging to prevent starvation
+    bgTasks.sort((a, b) => {
+      const wasA = a.state === 'running' || state.prevBgRunningIds.has(a.id);
+      const wasB = b.state === 'running' || state.prevBgRunningIds.has(b.id);
+      const waitA = Math.max(0, a.runnableMs - a.runtimeMs);
+      const waitB = Math.max(0, b.runnableMs - b.runtimeMs);
+      const sa = (wasA ? 16 : 0) + Math.min(waitA, 32) - a.priority * 0.2;
+      const sb = (wasB ? 16 : 0) + Math.min(waitB, 32) - b.priority * 0.2;
+      return Math.abs(sb - sa) > 0.5 ? sb - sa : a.id - b.id;
+    });
+
+    const usedTasks = new Set();
+    const nextAssigned = new Map();
+    const nextBgIds = new Set();
+    const critRescueByCluster = new Map();
+
+    function assign(core, task, role) {
+      if (!core || !task || !freeCores.has(core.coreId) || usedTasks.has(task.id)) return false;
+      coreAssignments[core.coreId] = task.id;
+      freeCores.delete(core.coreId);
+      usedTasks.add(task.id);
+      const cid = String(core.clusterId);
+      clusterRoles.get(cid)[role] += 1;
+      clusterAssigned.get(cid).push({ task, role });
+      nextAssigned.set(task.id, { coreId: core.coreId, clusterId: cid, role });
+      if (role === 'bg') nextBgIds.add(task.id);
+      return true;
+    }
+
+    // Phase A: Frame-critical (UI -> RenderThread)
+    for (let i = 0; i < critTasks.length && freeCores.size > 0; i++) {
+      const t = critTasks[i];
+      const need = estimateCriticalNeed(t, obs, activeRenderFrameIds);
+      const pick = pickCoreForCritical(
+        t,
+        need,
+        freeCores,
+        coreById,
+        obsClusterById,
+        clusterRoles,
+        clusterPlanFreq,
+        tCore
+      );
+      if (pick && assign(pick.core, t, 'frame')) {
+        const cid = String(pick.core.clusterId);
+        state.lastFrameClusterId = cid;
+        state.lastFrameCoreId = pick.core.coreId;
+        state.lastFrameActiveMs = obs.timeMs;
+        if (t.kind === 'render_frame') state.lastRenderCoreById = pick.core.coreId;
+        const prev = clusterPlanFreq.get(cid);
+        if (!prev || pick.targetFreq > prev) clusterPlanFreq.set(cid, pick.targetFreq);
+        if (need.isRescue) critRescueByCluster.set(cid, true);
+      }
+    }
+
+    // Phase B: Interactive bursts (strictly ahead of io_worker and bg_compute)
+    for (let i = 0; i < burstTasks.length && freeCores.size > 0; i++) {
+      const t = burstTasks[i];
+      const core = pickCoreForBurst(
+        t,
+        freeCores,
+        coreById,
+        obsClusterById,
+        clusterRoles,
+        clusterPlanFreq,
+        tCore,
+        headroom
+      );
+      if (core && assign(core, t, 'burst')) {
+        const cid = String(core.clusterId);
+        const prof = state.clusterProfiles.get(cid);
+        const legal = clusterLegalOpps.get(cid);
+        if (prof && legal) {
+          const age = Math.max(0, obs.timeMs - t.arrivalMs);
+          const u = Math.max(t.ewmaUtil ?? 0, t.recentWindowDemand ?? 0) / 1024;
+          let urg = 0.58 + clamp(age / 12, 0, 0.35) + u * 0.12;
+          if (isFiniteNum(t.deadlineMs)) {
+            const left = t.deadlineMs - obs.timeMs;
+            if (left <= 4) urg = 1.0;
+            else if (left <= 8) urg = Math.max(urg, 0.85);
+          }
+          let frac = clamp(urg, 0.52, 0.96);
+          if (headroom < 0.25) frac = Math.min(frac, 0.72);
+          else if (headroom < 0.40) frac = Math.min(frac, 0.82);
+          const desiredMhz = ceilVal(legal, prof.maxFreqMhz * frac);
+          const prev = clusterPlanFreq.get(cid);
+          if (!prev || desiredMhz > prev) clusterPlanFreq.set(cid, desiredMhz);
+        }
+      }
+    }
+
+    // Compute exact remaining thermal power budget (mW) after idle baseline + frame + burst
+    let baseIdleTotalMw = 0;
+    let highPrioIncMw = 0;
+    if (state.hasExactPower && state.hasExactThermal) {
+      for (let i = 0; i < obs.clusters.length; i++) {
+        const cid = String(obs.clusters[i].id);
+        const prof = state.clusterProfiles.get(cid);
+        if (!prof) continue;
+        const cCount = clusterCoreCounts.get(cid) ?? prof.coreCount;
+        const idlePerCore = coreIdlePowerMw(prof, tCore);
+        baseIdleTotalMw += cCount * idlePerCore;
+
+        const assignedList = clusterAssigned.get(cid);
+        if (assignedList.length > 0) {
+          const freq = clusterPlanFreq.get(cid) ?? clusterLegalOpps.get(cid)[0];
+          const actPerCore = coreActivePowerMw(prof, freq, tCore);
+          highPrioIncMw += assignedList.length * Math.max(0, actPerCore - idlePerCore);
+        }
+      }
+    }
+    let remBudgetMw = state.smoothedBudgetMw - (baseIdleTotalMw + highPrioIncMw);
+
+    // Helper: pick efficiency-ranked free core isolated from boosted frame/burst rails
+    const effRank = new Map();
+    for (let i = 0; i < state.clustersByEff.length; i++) {
+      effRank.set(state.clustersByEff[i].id, i);
+    }
+    const multiCluster = obs.clusters.length >= 2;
+    const allowBgBoost = headroom > 0.48 && capRatio >= 0.99 && state.thermalPressure < 0.35;
+
+    function pickBestLowPrioCore(task, allowHighCluster) {
+      const prefCoreId = task.prevCoreId;
+      const prefClusterId = prefCoreId !== null && coreById.has(prefCoreId)
+        ? String(coreById.get(prefCoreId).clusterId)
+        : null;
+      const fastestId = state.clustersByPerf[0]?.id ?? null;
+
+      let bestCore = null;
+      let bestScore = Infinity;
+
+      for (const cid of freeCores) {
+        const core = coreById.get(cid);
+        const cId = String(core.clusterId);
+        const prof = state.clusterProfiles.get(cId);
+        if (!prof) continue;
+        const roles = clusterRoles.get(cId);
+
+        // Strict DVFS isolation: keep io/bg off clusters actively running frame or burst
+        if (multiCluster && (roles.frame > 0 || roles.burst > 0)) continue;
+        if (!allowHighCluster && multiCluster && cId === fastestId) continue;
+
+        const rank = effRank.get(cId) ?? 0;
+        let score = rank * 38;
+        if (multiCluster && cId === fastestId) score += 55;
+        const migUs = (prefCoreId !== null && cid === prefCoreId)
+          ? 0
+          : (prefClusterId !== null && cId === prefClusterId ? state.migIntraUs : state.migInterUs);
+        score += migUs * 0.25;
+
+        if (score < bestScore) {
+          bestScore = score;
+          bestCore = core;
+        }
+      }
+      return bestCore;
+    }
+
+    // Phase C: I/O workers
+    const ioAllowHigh = headroom > 0.45 && state.thermalPressure < 0.40;
+    const ioLimit = headroom < 0.08 ? 0 : state.thermalPressure > 0.72 ? 1 : obs.cores.length;
+    let ioPlaced = 0;
+    for (let i = 0; i < ioTasks.length && freeCores.size > 0 && ioPlaced < ioLimit; i++) {
+      const t = ioTasks[i];
+      const core = pickBestLowPrioCore(t, ioAllowHigh);
+      if (!core) continue;
+      const cId = String(core.clusterId);
+      const prof = state.clusterProfiles.get(cId);
+      const legal = clusterLegalOpps.get(cId);
+      const picks = prof ? pickBgOpps(prof, legal, tCore, allowBgBoost) : { minEIdx: 0, sweetIdx: 0 };
+      const targetFreq = legal[headroom > 0.35 ? picks.sweetIdx : picks.minEIdx];
+
+      if (state.hasExactPower && state.hasExactThermal && prof) {
+        const inc = Math.max(0, coreActivePowerMw(prof, targetFreq, tCore) - coreIdlePowerMw(prof, tCore));
+        if (headroom < 0.14 && remBudgetMw < inc) continue;
+        if (assign(core, t, 'io')) {
+          remBudgetMw -= inc;
+          const prev = clusterPlanFreq.get(cId);
+          if (!prev || targetFreq > prev) clusterPlanFreq.set(cId, targetFreq);
+          ioPlaced++;
+        }
+      } else if (assign(core, t, 'io')) {
+        const prev = clusterPlanFreq.get(cId);
+        if (!prev || targetFreq > prev) clusterPlanFreq.set(cId, targetFreq);
+        ioPlaced++;
+      }
+    }
+
+    // Phase D: Background compute (exact RC power-budget packing + Schmitt-trigger hysteresis)
+    const bgAllowHigh = headroom > 0.55 && capRatio >= 0.99 && state.thermalPressure < 0.30;
+    const emergencyBgStop = headroom < 0.10 || capRatio < 0.76;
+
+    if (!emergencyBgStop) {
+      let fallbackBgCap = obs.cores.length;
+      if (!state.hasExactThermal || !state.hasExactPower) {
+        const p = state.thermalPressure;
+        if (p >= 0.78) fallbackBgCap = 0;
+        else if (p >= 0.62) fallbackBgCap = 1;
+        else if (p >= 0.45) fallbackBgCap = Math.max(1, Math.floor(obs.cores.length * 0.45));
+        else if (p >= 0.28) fallbackBgCap = Math.max(1, Math.floor(obs.cores.length * 0.75));
+      }
+
+      let bgPlaced = 0;
+      for (let i = 0; i < bgTasks.length && freeCores.size > 0 && bgPlaced < fallbackBgCap; i++) {
+        const t = bgTasks[i];
+        const core = pickBestLowPrioCore(t, bgAllowHigh);
+        if (!core) continue;
+        const cId = String(core.clusterId);
+        const prof = state.clusterProfiles.get(cId);
+        const legal = clusterLegalOpps.get(cId);
+        if (!prof || !legal) continue;
+
+        const picks = pickBgOpps(prof, legal, tCore, allowBgBoost);
+        const capPrev = clusterBgCapFreq.get(cId);
+        const preferredIdx = capPrev !== undefined
+          ? Math.min(picks.sweetIdx, Math.max(0, legal.indexOf(capPrev)))
+          : picks.sweetIdx;
+
+        if (state.hasExactPower && state.hasExactThermal) {
+          const wasRunning = t.state === 'running' || state.prevBgRunningIds.has(t.id);
+          if (!wasRunning && obs.timeMs < state.bgAdmitCooldownUntilMs && remBudgetMw < 800) {
+            continue;
+          }
+          const idleP = coreIdlePowerMw(prof, tCore);
+          const hystFactor = wasRunning ? 0.72 : 1.15;
+          let chosenIdx = -1;
+
+          // Step down toward minOpp if needed before shedding the bg core entirely
+          for (let idx = preferredIdx; idx >= 0; idx--) {
+            const f = legal[idx];
+            const inc = Math.max(0, coreActivePowerMw(prof, f, tCore) - idleP);
+            const uplift = (clusterAssigned.get(cId).length > 0 && clusterPlanFreq.has(cId) && f > clusterPlanFreq.get(cId))
+              ? clusterAssigned.get(cId).length * Math.max(0, coreActivePowerMw(prof, f, tCore) - coreActivePowerMw(prof, clusterPlanFreq.get(cId), tCore))
+              : 0;
+            if (remBudgetMw >= (inc + uplift) * hystFactor) {
+              chosenIdx = idx;
+              break;
+            }
+          }
+
+          if (chosenIdx < 0) {
+            state.bgAdmitCooldownUntilMs = obs.timeMs + 14;
+            continue;
+          }
+
+          const chosenFreq = legal[chosenIdx];
+          const incCost = Math.max(0, coreActivePowerMw(prof, chosenFreq, tCore) - idleP);
+          if (assign(core, t, 'bg')) {
+            remBudgetMw -= incCost;
+            clusterBgCapFreq.set(cId, chosenFreq);
+            const prev = clusterPlanFreq.get(cId);
+            if (!prev || chosenFreq > prev) clusterPlanFreq.set(cId, chosenFreq);
+            bgPlaced++;
+          }
+        } else {
+          const chosenFreq = legal[headroom < 0.35 ? 0 : preferredIdx];
+          if (assign(core, t, 'bg')) {
+            clusterBgCapFreq.set(cId, chosenFreq);
+            const prev = clusterPlanFreq.get(cId);
+            if (!prev || chosenFreq > prev) clusterPlanFreq.set(cId, chosenFreq);
+            bgPlaced++;
+          }
+        }
+      }
+    }
+
+    // Final per-cluster DVFS selection (strictly legal OPP <= maxAllowedFreqMhz)
+    for (let i = 0; i < obs.clusters.length; i++) {
+      const oc = obs.clusters[i];
+      const cid = String(oc.id);
+      const prof = state.clusterProfiles.get(cid);
+      const legal = clusterLegalOpps.get(cid);
+      const minLegal = legal[0];
+      const maxLegal = legal[legal.length - 1];
+      const assigned = clusterAssigned.get(cid);
+      const roles = clusterRoles.get(cid);
+      const prevFreq = state.lastClusterFreqMhz.get(cid) ?? (oc.currentFreqMhz || minLegal);
+      const downVotesReq = prof ? prof.downVotesNeeded : 2;
+      const isRescueCluster = Boolean(critRescueByCluster.get(cid));
+
+      let desiredFreq = minLegal;
+      let forceImmediate = false;
+
+      if (assigned.length === 0) {
+        // Immediate drop to minOpp eliminates idle_waste & leakage
+        desiredFreq = minLegal;
+        forceImmediate = true;
+      } else if (roles.frame > 0) {
+        desiredFreq = clusterPlanFreq.get(cid) ?? maxLegal;
+        if (!isRescueCluster && headroom < 0.16 && prof) {
+          const softCap = Math.max(
+            pickBgOpps(prof, legal, tCore, false).minEFreqMhz,
+            prof.maxFreqMhz * clamp(0.55 + headroom * 2.5, 0.55, 0.95)
+          );
+          desiredFreq = Math.min(desiredFreq, nearestVal(legal, softCap));
+        }
+        if (isRescueCluster || desiredFreq > prevFreq) forceImmediate = true;
+      } else if (roles.burst > 0) {
+        desiredFreq = clusterPlanFreq.get(cid) ?? maxLegal;
+        if (desiredFreq > prevFreq) forceImmediate = true;
+      } else if (roles.bg > 0) {
+        const bgCap = clusterBgCapFreq.get(cid);
+        const raw = clusterPlanFreq.get(cid) ?? minLegal;
+        desiredFreq = bgCap !== undefined ? Math.min(raw, bgCap) : raw;
+        if (headroom < 0.18 || capRatio < 0.98) forceImmediate = true;
+      } else {
+        // io_worker only
+        let maxUtil = 0;
+        for (let j = 0; j < assigned.length; j++) {
+          const t = assigned[j].task;
+          const u = (Math.max(t.ewmaUtil ?? 0, t.recentWindowDemand ?? 0) / 1024) * (1 - (t.ioWaitRatio ?? 0) * 0.4);
+          if (u > maxUtil) maxUtil = u;
+        }
+        const upper = clusterPlanFreq.get(cid) ?? minLegal;
+        desiredFreq = minLegal + (upper - minLegal) * clamp(maxUtil, 0.25, 1.0);
+      }
+
+      const snapped = nearestVal(legal, clamp(desiredFreq, minLegal, maxLegal));
+      const clampedPrev = nearestVal(legal, clamp(prevFreq, minLegal, maxLegal));
+      let chosen = snapped;
+
+      // DVFS transition-cost-aware hysteresis on downward steps
+      if (!forceImmediate && snapped < clampedPrev && headroom >= 0.18 && capRatio >= 0.99) {
+        const votes = (state.downVoteCount.get(cid) ?? 0) + 1;
+        state.downVoteCount.set(cid, votes);
+        if (votes < downVotesReq) chosen = clampedPrev;
+        else state.downVoteCount.set(cid, 0);
+      } else {
+        state.downVoteCount.set(cid, 0);
+      }
+
+      // Guarantee exact legal membership
+      chosen = nearestVal(legal, clamp(chosen, minLegal, maxLegal));
+      clusterFreqMhz[cid] = chosen;
+      state.lastClusterFreqMhz.set(cid, chosen);
+    }
+
+    state.lastAssigned = nextAssigned;
+    state.prevBgRunningIds = nextBgIds;
+    state.prevTimeMs = obs.timeMs;
     return { coreAssignments, clusterFreqMhz };
   }
 
-  // Handle time reset without explicit reset() call
-  if (__state.prevTimeMs >= 0 && obs.timeMs < __state.prevTimeMs) {
-    __resetRuntimeState();
-  }
+  return { reset, decide };
+})();
 
-  __ensureProfilesFromObs(obs);
-  const dt = __state.prevTimeMs >= 0 ? Math.max(1, obs.timeMs - __state.prevTimeMs) : (obs.tickMs || 1);
-  const headroom = __updateThermalState(obs, dt);
+function reset(soc) {
+  __CSB.reset(soc);
+}
 
-  const coreById = new Map();
-  const freeCores = new Set();
-  for (let i = 0; i < obs.cores.length; i++) {
-    const c = obs.cores[i];
-    coreById.set(c.coreId, c);
-    freeCores.add(c.coreId);
-    coreAssignments[c.coreId] = null;
-  }
-
-  const obsClusterById = new Map();
-  const clusterActiveRoles = new Map();
-  const clusterAssignedTasks = new Map();
-  for (let i = 0; i < obs.clusters.length; i++) {
-    const oc = obs.clusters[i];
-    const cid = String(oc.id);
-    obsClusterById.set(cid, oc);
-    clusterActiveRoles.set(cid, { frame: 0, burst: 0, io: 0, bg: 0 });
-    clusterAssignedTasks.set(cid, []);
-  }
-
-  const tasks = Array.isArray(obs.tasks) ? obs.tasks : [];
-  __updateTaskAndFrameTracking(obs, obsClusterById);
-
-  const critTasks = [];
-  const burstTasks = [];
-  const ioTasks = [];
-  const bgTasks = [];
-  const activeRenderFrameIds = new Set();
-
-  for (let i = 0; i < tasks.length; i++) {
-    const t = tasks[i];
-    if (t.isFrameCritical || t.kind === 'ui_frame' || t.kind === 'render_frame') {
-      critTasks.push(t);
-      if (t.kind === 'render_frame' && t.frameId !== null) activeRenderFrameIds.add(t.frameId);
-    } else if (t.kind === 'interactive_burst') {
-      burstTasks.push(t);
-    } else if (t.kind === 'io_worker') {
-      ioTasks.push(t);
-    } else {
-      bgTasks.push(t);
-    }
-  }
-
-  // Tier 0: EDF, ui_frame before render_frame for same frame, then priority & wait time
-  critTasks.sort((a, b) => {
-    const da = a.deadlineMs !== null && Number.isFinite(a.deadlineMs) ? a.deadlineMs : a.arrivalMs + __state.estFrameBudgetMs;
-    const db = b.deadlineMs !== null && Number.isFinite(b.deadlineMs) ? b.deadlineMs : b.arrivalMs + __state.estFrameBudgetMs;
-    if (Math.abs(da - db) > 0.01) return da - db;
-    if (a.kind !== b.kind) {
-      if (a.kind === 'ui_frame') return -1;
-      if (b.kind === 'ui_frame') return 1;
-    }
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    return b.runnableMs - a.runnableMs;
-  });
-
-  // Tier 1: Protect interactive bursts strictly ahead of bg_compute (no starvation)
-  burstTasks.sort((a, b) => {
-    const aHasDl = a.deadlineMs !== null && Number.isFinite(a.deadlineMs);
-    const bHasDl = b.deadlineMs !== null && Number.isFinite(b.deadlineMs);
-    if (aHasDl && bHasDl && Math.abs(a.deadlineMs - b.deadlineMs) > 0.01) {
-      return a.deadlineMs - b.deadlineMs;
-    }
-    if (aHasDl !== bHasDl) return aHasDl ? -1 : 1;
-    const waitA = Math.max(0, obs.timeMs - a.arrivalMs);
-    const waitB = Math.max(0, obs.timeMs - b.arrivalMs);
-    if (Math.abs(waitB - waitA) > 1.5) return waitB - waitA;
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    return a.id - b.id;
-  });
-
-  // Tier 2: Quick I/O workers (favor higher ioWaitRatio and longer wait)
-  ioTasks.sort((a, b) => {
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    const scoreA = (a.ioWaitRatio ?? 0) * 6 + Math.max(0, a.runnableMs - a.runtimeMs);
-    const scoreB = (b.ioWaitRatio ?? 0) * 6 + Math.max(0, b.runnableMs - b.runtimeMs);
-    if (Math.abs(scoreB - scoreA) > 0.5) return scoreB - scoreA;
-    return a.id - b.id;
-  });
-
-  // Tier 3: Background compute (running affinity + gentle aging against starvation)
-  bgTasks.sort((a, b) => {
-    const waitA = Math.max(0, a.runnableMs - a.runtimeMs);
-    const waitB = Math.max(0, b.runnableMs - b.runtimeMs);
-    const scoreA = (a.state === 'running' ? 14 : 0) + Math.min(waitA, 32) - a.priority * 0.2;
-    const scoreB = (b.state === 'running' ? 14 : 0) + Math.min(waitB, 32) - b.priority * 0.2;
-    if (Math.abs(scoreB - scoreA) > 0.5) return scoreB - scoreA;
-    return a.id - b.id;
-  });
-
-  const usedTasks = new Set();
-  const nextAssigned = new Map();
-  const critReqByCluster = new Map();
-
-  function assign(core, task, role) {
-    if (!core || !task || !freeCores.has(core.coreId) || usedTasks.has(task.id)) return false;
-    coreAssignments[core.coreId] = task.id;
-    freeCores.delete(core.coreId);
-    usedTasks.add(task.id);
-    const cid = String(core.clusterId);
-    clusterActiveRoles.get(cid)[role] += 1;
-    clusterAssignedTasks.get(cid).push({ task, role });
-    nextAssigned.set(task.id, { coreId: core.coreId, clusterId: cid });
-    return true;
-  }
-
-  // Phase A: Frame-critical tasks
-  for (let i = 0; i < critTasks.length && freeCores.size > 0; i++) {
-    const t = critTasks[i];
-    const req = __estimateCriticalReqPerf(t, obs, activeRenderFrameIds);
-    const core = __pickFreeCoreForCritical(
-      t,
-      req.reqPerf,
-      req.isRescue,
-      freeCores,
-      coreById,
-      obsClusterById,
-      clusterActiveRoles
-    );
-    if (assign(core, t, 'frame')) {
-      const cid = String(core.clusterId);
-      __state.lastFrameClusterId = cid;
-      __state.lastFrameCoreId = core.coreId;
-      __state.lastFrameActiveMs = obs.timeMs;
-      if (t.frameId !== null) __state.frameCoreById.set(t.frameId, core.coreId);
-      const prev = critReqByCluster.get(cid);
-      if (!prev || req.reqPerf > prev.reqPerf) critReqByCluster.set(cid, req);
-    }
-  }
-
-  // Phase B: Interactive bursts
-  for (let i = 0; i < burstTasks.length && freeCores.size > 0; i++) {
-    const t = burstTasks[i];
-    const core = __pickFreeCoreForBurst(t, freeCores, coreById, obsClusterById, clusterActiveRoles);
-    assign(core, t, 'burst');
-  }
-
-  // Phase C: I/O workers (thermal-gated lightly)
-  const p = __state.thermalPressure;
-  const ioCap = headroom < 0.08 ? 0 : p >= 0.72 ? 1 : p >= 0.50 ? 2 : obs.cores.length;
-  let ioCount = 0;
-  for (let i = 0; i < ioTasks.length && freeCores.size > 0 && ioCount < ioCap; i++) {
-    const t = ioTasks[i];
-    const core = __pickFreeCoreForLowPrio(t, 'io_worker', freeCores, coreById, clusterActiveRoles);
-    if (assign(core, t, 'io')) ioCount++;
-  }
-
-  // Phase D: Background compute (thermal concurrency governor + cluster isolation)
-  const bgCap = __computeBgCap(obs.cores.length, headroom, obs.timeMs);
-  let bgCount = 0;
-  for (let i = 0; i < bgTasks.length && freeCores.size > 0 && bgCount < bgCap; i++) {
-    const t = bgTasks[i];
-    const core = __pickFreeCoreForLowPrio(t, 'bg_compute', freeCores, coreById, clusterActiveRoles);
-    if (assign(core, t, 'bg')) bgCount++;
-  }
-
-  // Cluster-shared DVFS selection
-  for (let i = 0; i < obs.clusters.length; i++) {
-    const oc = obs.clusters[i];
-    const cid = String(oc.id);
-    const prof = __state.clusterProfiles.get(cid);
-    const legal = prof ? __getLegalOpps(prof, oc.maxAllowedFreqMhz) : __sortedUniqueOpps(oc.oppsMhz);
-    const minLegal = legal[0];
-    const maxLegal = legal[legal.length - 1];
-    const assigned = clusterAssignedTasks.get(cid);
-    const roles = clusterActiveRoles.get(cid);
-    const prevFreq = __state.lastClusterFreq.get(cid) ?? (oc.currentFreqMhz || minLegal);
-
-    let targetFreq = minLegal;
-    let forceImmediate = false;
-
-    if (assigned.length === 0) {
-      // Drop immediately to minOpp when idle; tiny 1-tick grace only mid-frame gap
-      const inFrameGap =
-        cid === __state.lastFrameClusterId &&
-        obs.timeMs - __state.lastFrameActiveMs <= 1.1 &&
-        critTasks.length > 0;
-      if (inFrameGap && prof) {
-        targetFreq = __nearestOpp(legal, Math.min(prevFreq, prof.ecoFreqMhz));
-      } else {
-        targetFreq = minLegal;
-        forceImmediate = true;
-      }
-    } else if (roles.frame > 0) {
-      const req = critReqByCluster.get(cid);
-      const reqFreqMhz = prof ? (req.reqPerf / prof.ipcEst) * 1000 : maxLegal;
-      let desired = __ceilOpp(legal, Math.max(reqFreqMhz, prof ? prof.ecoFreqMhz : minLegal));
-
-      // Gentle soft ceiling only on extreme thermal pressure (unless deadline rescue)
-      if (!req.isRescue && p > 0.65 && prof) {
-        const capFrac = __clamp(1.0 - (p - 0.65) * 0.9, 0.58, 1.0);
-        const softCap = __nearestOpp(legal, prof.maxOpp * capFrac);
-        desired = Math.min(desired, Math.max(softCap, prof.sweetFreqMhz));
-      }
-      // Pacing stability: avoid ±1 step flicker when steady
-      if (!req.isRescue && desired < prevFreq && Math.abs(prevFreq - desired) <= (prof?.maxOpp ?? 2000) * 0.14) {
-        const votes = (__state.downVoteCount.get(cid) ?? 0) + 1;
-        __state.downVoteCount.set(cid, votes);
-        targetFreq = votes >= 3 ? desired : prevFreq;
-      } else {
-        __state.downVoteCount.set(cid, 0);
-        targetFreq = desired;
-        if (req.isRescue || desired > prevFreq) forceImmediate = true;
-      }
-    } else if (roles.burst > 0) {
-      let maxUrgency = 0;
-      let maxUtil = 0;
-      for (let j = 0; j < assigned.length; j++) {
-        if (assigned[j].role !== 'burst') continue;
-        const t = assigned[j].task;
-        const age = Math.max(0, obs.timeMs - t.arrivalMs);
-        const u = Math.max(t.ewmaUtil ?? 0, t.recentWindowDemand ?? 0) / 1024;
-        if (u > maxUtil) maxUtil = u;
-        let urg = 0.35 + __clamp(age / 14, 0, 0.55) + u * 0.15;
-        if (t.deadlineMs !== null && Number.isFinite(t.deadlineMs)) {
-          const left = t.deadlineMs - obs.timeMs;
-          if (left <= 4) urg = 1.0;
-          else if (left <= 9) urg = Math.max(urg, 0.78);
-        }
-        if (urg > maxUrgency) maxUrgency = urg;
-      }
-      const lo = prof ? prof.sweetFreqMhz : minLegal;
-      const hi = prof ? prof.midHighFreqMhz + (prof.maxOpp - prof.midHighFreqMhz) * (maxUrgency > 0.8 ? 0.8 : 0.25) : maxLegal;
-      let desiredMhz = lo + (hi - lo) * __clamp(maxUrgency, 0, 1);
-
-      // Moderate thermal ceiling on bursts to prevent wall-slamming
-      if (p > 0.42 && prof) {
-        const capFrac = __clamp(1.0 - (p - 0.42) * 0.85, 0.45, 1.0);
-        desiredMhz = Math.min(desiredMhz, prof.maxOpp * capFrac);
-      }
-      targetFreq = __ceilOpp(legal, desiredMhz);
-      if (targetFreq > prevFreq) forceImmediate = true;
-    } else if (roles.bg === 0 && roles.io > 0) {
-      let maxUtil = 0;
-      for (let j = 0; j < assigned.length; j++) {
-        const t = assigned[j].task;
-        const effUtil = (Math.max(t.ewmaUtil ?? 0, t.recentWindowDemand ?? 0) / 1024) * (1 - (t.ioWaitRatio ?? 0) * 0.5);
-        if (effUtil > maxUtil) maxUtil = effUtil;
-      }
-      const upper = prof ? (p > 0.55 ? prof.ecoFreqMhz : prof.sweetFreqMhz) : maxLegal;
-      targetFreq = __nearestOpp(legal, minLegal + (upper - minLegal) * __clamp(maxUtil, 0.1, 1));
-    } else {
-      // Background compute (possibly mixed with io_worker): stay at energy sweet spot, pull down with heat
-      let maxUtil = 0;
-      for (let j = 0; j < assigned.length; j++) {
-        const t = assigned[j].task;
-        const u = Math.max(t.ewmaUtil ?? 0, t.recentWindowDemand ?? 0) / 1024;
-        if (u > maxUtil) maxUtil = u;
-      }
-      if (!prof) {
-        targetFreq = minLegal;
-      } else {
-        let capMhz = prof.sweetFreqMhz;
-        if (p >= 0.58) {
-          capMhz = minLegal + (prof.ecoFreqMhz - minLegal) * __clamp((0.85 - p) / 0.27, 0, 1);
-        } else if (p >= 0.30) {
-          capMhz = prof.ecoFreqMhz + (prof.sweetFreqMhz - prof.ecoFreqMhz) * __clamp((0.58 - p) / 0.28, 0, 1);
-        }
-        const demandTarget = minLegal + (capMhz - minLegal) * __clamp(maxUtil, 0.25, 1.0);
-        targetFreq = __nearestOpp(legal, Math.min(demandTarget, capMhz));
-      }
-    }
-
-    // Clamp strictly into legal OPPs and apply anti-chatter hysteresis on downshifts
-    targetFreq = __clamp(targetFreq, minLegal, maxLegal);
-    const snappedTarget = __nearestOpp(legal, targetFreq);
-    const clampedPrev = __clamp(prevFreq, minLegal, maxLegal);
-
-    let chosenFreq = snappedTarget;
-    if (!forceImmediate && roles.frame === 0 && snappedTarget < clampedPrev) {
-      const votes = (__state.downVoteCount.get(cid) ?? 0) + 1;
-      __state.downVoteCount.set(cid, votes);
-      if (votes < 2 && p < 0.72) chosenFreq = __nearestOpp(legal, clampedPrev);
-      else __state.downVoteCount.set(cid, 0);
-    } else if (snappedTarget >= clampedPrev || forceImmediate) {
-      __state.downVoteCount.set(cid, 0);
-    }
-
-    // Final guarantee: exact member of legal OPPs
-    clusterFreqMhz[cid] = __nearestOpp(legal, chosenFreq);
-    __state.lastClusterFreq.set(cid, clusterFreqMhz[cid]);
-  }
-
-  __state.lastAssigned = nextAssigned;
-  __state.prevTimeMs = obs.timeMs;
-  return { coreAssignments, clusterFreqMhz };
+function decide(obs) {
+  return __CSB.decide(obs);
 }
